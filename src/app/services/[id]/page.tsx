@@ -37,13 +37,16 @@ export default function ServiceDetailPage() {
 
     async function fetchService() {
       try {
-        const res = await fetch(`/api/services/${id}`, { cache: "no-store" });
+        const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+        const res = await fetch(`${API_BASE_URL}/api/services/${id}`, {
+          credentials: 'include',
+        });
         const data = await res.json();
         if (!res.ok) {
-          if (!cancelled) setError(data.error || "Failed to load service");
+          if (!cancelled) setError(data.error?.message || "Failed to load service");
           return;
         }
-        if (!cancelled) setService(data.service as Service);
+        if (!cancelled) setService(data as Service);
       } catch {
         if (!cancelled) setError("Failed to load service. Please try again.");
       }
@@ -78,9 +81,30 @@ export default function ServiceDetailPage() {
     }
 
     try {
-      const response = await fetch("/api/bookings", {
+      const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+
+      // Get session token for authentication
+      const sessionToken = await (async () => {
+        try {
+          const authRes = await fetch('/api/auth/get-session');
+          const authData = await authRes.json();
+          return authData?.session?.token;
+        } catch {
+          return null;
+        }
+      })();
+
+      if (!sessionToken) {
+        throw new Error("Authentication required. Please log in again.");
+      }
+
+      const response = await fetch(`${API_BASE_URL}/api/bookings`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${sessionToken}`,
+        },
+        credentials: 'include',
         body: JSON.stringify({
           serviceId: service.id,
           eventDate,
@@ -92,7 +116,7 @@ export default function ServiceDetailPage() {
       const result = await response.json();
 
       if (!response.ok) {
-        throw new Error(result.error || "Failed to create booking");
+        throw new Error(result.error?.message || "Failed to create booking");
       }
 
       setBookingSuccess(

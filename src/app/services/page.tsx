@@ -73,21 +73,31 @@ function ServicesContent() {
       setError(null);
 
       try {
-        const params = new URLSearchParams({
-          search: filters.search,
-          category: filters.category,
-          sort: filters.sort,
-          limit: "50",
-        });
+        const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+        const params = new URLSearchParams();
 
-        const res = await fetch(`/api/services?${params.toString()}`, {
-          cache: "no-store",
+        if (filters.search) params.set('search', filters.search);
+        if (filters.category !== 'all') params.set('category', filters.category);
+
+        // Map frontend sort to backend sortBy + sortOrder
+        const sortMapping = {
+          'newest': { sortBy: 'createdAt', sortOrder: 'desc' },
+          'price-low': { sortBy: 'price', sortOrder: 'asc' },
+          'price-high': { sortBy: 'price', sortOrder: 'desc' },
+        };
+        const sortConfig = sortMapping[filters.sort as keyof typeof sortMapping];
+        params.set('sortBy', sortConfig.sortBy);
+        params.set('sortOrder', sortConfig.sortOrder);
+        params.set('limit', '50');
+
+        const res = await fetch(`${API_BASE_URL}/api/services?${params.toString()}`, {
           signal: controller.signal,
+          credentials: 'include',
         });
         const data = await res.json();
 
         if (!res.ok) {
-          throw new Error(data.error || "Failed to load services");
+          throw new Error(data.error?.message || "Failed to load services");
         }
 
         setServices((data.services ?? []) as Service[]);
