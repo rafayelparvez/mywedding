@@ -1,39 +1,60 @@
+import { headers } from "next/headers";
+import { auth } from "@/lib/auth";
+
+/** Update a vendor's profile. Mirrors `/api/profile` but requires the vendor role. */
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
-    const { name, email } = body;
+    const requestHeaders = await headers();
+    const session = await auth.api.getSession({ headers: requestHeaders });
 
-    // Validate required fields
-    if (!name || !email) {
+    if (!session) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (session.user.role !== "vendor" && session.user.role !== "admin") {
       return new Response(
-        JSON.stringify({ error: "Name and email are required" }),
+        JSON.stringify({ error: "Only vendors can update a vendor profile" }),
         {
-          status: 400,
+          status: 403,
           headers: { "Content-Type": "application/json" },
         }
       );
     }
 
-    // betterAuth handles the actual profile update via its built-in
-    // updateUser endpoint which respects the input: false constraints
-    // on role, subscriptionPlan, subscription expiration, and blocked status.
-    // We just validate and return success; the session will be refreshed.
+    const body = await request.json();
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    const image = body?.image as string | undefined;
+
+    if (!name) {
+      return new Response(JSON.stringify({ error: "Name is required" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const result = await auth.api.updateUser({
+      body: {
+        name,
+        ...(image ? { image } : {}),
+      },
+      headers: requestHeaders,
+    });
 
     return new Response(
-      JSON.stringify({ success: true, message: "Profile update submitted" }),
+      JSON.stringify({ success: true, message: "Profile updated", user: result }),
       {
         status: 200,
         headers: { "Content-Type": "application/json" },
       }
     );
   } catch (err) {
-    console.error("Update profile error:", err);
-    return new Response(
-      JSON.stringify({ error: "Failed to update profile" }),
-      {
-        status: 500,
-        headers: { "Content-Type": "application/json" },
-      }
-    );
+    console.error("Update vendor profile error:", err);
+    return new Response(JSON.stringify({ error: "Failed to update profile" }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    });
   }
 }

@@ -1,330 +1,324 @@
 "use client";
 
-import { useParams } from "next/navigation";
+import Image from "next/image";
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useSession } from "@/lib/auth-client";
-import { Service } from "@/lib/services";
-import { ROLE_LABELS } from "@/lib/roles";
-import { useRouter } from "next/navigation";
-import { useRef, useCallback } from "react";
+import type { Service } from "@/lib/services";
+import { formatPrice } from "@/lib/format";
 
 export default function ServiceDetailPage() {
   const { id } = useParams() as { id: string };
   const { data: session, isPending } = useSession();
   const router = useRouter();
 
-  // Wait for session to resolve, then redirect if not authenticated
+  const [service, setService] = useState<Service | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [isBooking, setIsBooking] = useState(false);
+  const [formData, setFormData] = useState({
+    eventDate: "",
+    eventLocation: "",
+    message: "",
+  });
+  const [bookingError, setBookingError] = useState<string | null>(null);
+  const [bookingSuccess, setBookingSuccess] = useState<string | null>(null);
+
   useEffect(() => {
     if (!isPending && !session) {
       router.push("/login");
     }
   }, [isPending, session, router]);
 
-  // Also wait for id to be available
   useEffect(() => {
-    if (!isPending && !id) {
-      router.push("/services");
-    }
-  }, [isPending, id, router]);
+    if (!id) return;
 
-  const [service, setService] = useState<Service | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [isBooking, setIsBooking] = useState(false);
-
-  // Form state
-  const [formData, setFormData] = useState({
-    eventDate: "",
-    eventLocation: "",
-    message: "",
-  });
-
-  const [bookingError, setBookingError] = useState<string | null>(null);
-  const [bookingSuccess, setBookingSuccess] = useState<string | null>(null);
-
-  // Fetch service details after session and id are ready
-  useEffect(() => {
-    if (isPending || !id) return;
+    let cancelled = false;
 
     async function fetchService() {
       try {
-        const res = await fetch(`/api/services/${id}`, {
-          cache: "no-store",
-        });
-
+        const res = await fetch(`/api/services/${id}`, { cache: "no-store" });
+        const data = await res.json();
         if (!res.ok) {
-          const errData = await res.json();
-          setError(errData.error || "Failed to load service");
+          if (!cancelled) setError(data.error || "Failed to load service");
           return;
         }
-
-        const data = await res.json();
-        setService(data.service);
-      } catch (err) {
-        setError("Failed to load service. Please try again.");
+        if (!cancelled) setService(data.service as Service);
+      } catch {
+        if (!cancelled) setError("Failed to load service. Please try again.");
       }
     }
 
     fetchService();
-  }, [isPending, id]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  // NOTE: no hooks below the early returns — a hook after them would change the
+  // hook order as soon as `service` loads and crash the component.
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!service) return;
+
+    setIsBooking(true);
+    setBookingError(null);
+    setBookingSuccess(null);
+
+    const data = new FormData(event.currentTarget);
+    const eventDate = String(data.get("eventDate") ?? "").trim();
+    const eventLocation = String(data.get("eventLocation") ?? "").trim();
+    const message = String(data.get("message") ?? "").trim();
+
+    if (!eventDate) {
+      setBookingError("Event date is required");
+      setIsBooking(false);
+      return;
+    }
+
+    try {
+      const response = await fetch("/api/bookings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          serviceId: service.id,
+          eventDate,
+          eventLocation,
+          message,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.error || "Failed to create booking");
+      }
+
+      setBookingSuccess(
+        "Booking request sent! The vendor will review it and get back to you."
+      );
+      setFormData({ eventDate: "", eventLocation: "", message: "" });
+    } catch (err) {
+      setBookingError((err as Error).message || "Failed to create booking");
+    } finally {
+      setIsBooking(false);
+    }
+  }
 
   if (isPending) {
     return (
-      <div className="min-h-80 flex items-center justify-center">
-        <div className="animate-pulse rounded-2xl bg-[#120A18] w-64 h-24 mx-auto" />
+      <div className="flex min-h-[50vh] items-center justify-center">
+        <div className="h-24 w-64 animate-pulse rounded-2xl bg-black/5" />
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="py-12 text-center text-[#190C24]/60">
-        <p className="text-lg">{error}</p>
+      <div className="py-24 text-center">
+        <p className="text-lg text-[#190C24]/60">{error}</p>
+        <Link
+          href="/services"
+          className="mt-4 inline-block text-sm font-semibold text-[#D81B7E] hover:underline"
+        >
+          Back to services
+        </Link>
       </div>
     );
   }
 
   if (!service) {
     return (
-      <div className="py-24 sm:py-32 text-center">
-        <p className="text-[#190C24]/60 text-sm">
-          Service not found. It may be unavailable or the ID is invalid.
-        </p>
-        <div className="mt-4">
-          <a href="/services" className="text-[#D81B7E] font-medium hover:underline">
-            Go back to services
-          </a>
-        </div>
+      <div className="flex min-h-[50vh] items-center justify-center">
+        <div className="h-24 w-64 animate-pulse rounded-2xl bg-black/5" />
       </div>
     );
   }
 
-  // Check if current user is a vendor and this is their own service
   const isVendorOwnService =
     session?.user.role === "vendor" && service.vendorId === session?.user.id;
-
-  // Handle booking submission
-  const handleSubmit = useCallback(async (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsBooking(true);
-    setBookingError(null);
-    setBookingSuccess(null);
-
-    try {
-      const formData = new FormData(e.currentTarget as HTMLFormElement);
-
-      const eventDate = formData.get("eventDate") as string;
-      const eventLocation = formData.get("eventLocation") as string;
-      const message = formData.get("message") as string;
-
-      // Validate required fields
-      if (!eventDate.trim()) {
-        throw new Error("Event date is required");
-      }
-
-      // Submit booking to API - userId comes from session, not form
-      const response = await fetch("/api/bookings", {
-        method: "POST",
-        body: JSON.stringify({
-          eventDate: eventDate.trim(),
-          eventLocation: eventLocation.trim(),
-          message: message.trim(),
-          serviceId: service!.id,
-          userId: session!.user.id, // TRUSTED: from authenticated session only
-        }),
-        headers: {
-          "Content-Type": "application/json",
-        },
-      });
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        if (result.error === "You have already booked this service.") {
-          setBookingError(result.error);
-          setIsBooking(false);
-          // Show "already booked" feedback - don't reset, keep user informed
-          return;
-        }
-        throw new Error(result.error || "Failed to create booking");
-      }
-
-      setBookingSuccess("Booking submitted successfully! The vendor will review your request.");
-      setFormData({
-        eventDate: "",
-        eventLocation: "",
-        message: "",
-      });
-
-      // Reset success after 5 seconds
-      const timer = setTimeout(() => setBookingSuccess(null), 5000);
-      return () => clearTimeout(timer);
-    } catch (err: any) {
-      setBookingError(err.message || "Failed to create booking");
-    } finally {
-      setIsBooking(false);
-    }
-  }, [service, session]);
+  const isAdmin = session?.user.role === "admin";
 
   return (
-    <div className="py-24 sm:py-32 bg-white">
+    <div className="bg-[#FDFBFC] py-10 sm:py-14">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div className="mb-8">
-          <h1 className="mb-6 text-3xl sm:text-4xl font-semibold text-[#190C24] text-center sm:text-left">
-            {service.title}
-          </h1>
+        <Link
+          href="/services"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-[#190C24]/60 transition hover:text-[#D81B7E]"
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.8}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="h-4 w-4"
+          >
+            <path d="m15 18-6-6 6-6" />
+          </svg>
+          All services
+        </Link>
 
-          <p className="text-[#190C24]/60 text-sm">
-            {service.description}
-          </p>
-        </div>
-
-        {/* Service details grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {/* Image */}
-          <div>
-            {service.image ? (
-              <img
-                src={service.image}
-                alt={service.title}
-                className="rounded-2xl h-64 w-full object-cover sm:h-80"
-              />
-            ) : (
-              <div
-                className="rounded-2xl h-64 w-full bg-[#120A18] flex items-center justify-center text-white/50 text-sm"
-              >
+        <div className="mt-5 grid gap-8 lg:grid-cols-5">
+          {/* Gallery */}
+          <div className="lg:col-span-3">
+            <div className="relative h-64 w-full overflow-hidden rounded-3xl bg-[#120A18] sm:h-96">
+              {service.image ? (
+                <Image
+                  src={service.image}
+                  alt={service.title}
+                  fill
+                  sizes="(max-width: 1024px) 100vw, 60vw"
+                  unoptimized
+                  className="object-cover"
+                />
+              ) : (
+                <div className="flex h-full items-center justify-center text-sm text-white/50">
+                  {service.category}
+                </div>
+              )}
+              <span className="absolute left-4 top-4 rounded-full bg-white/95 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#190C24]">
                 {service.category}
-              </div>
-            )}
-          </div>
+              </span>
+            </div>
 
-          {/* Category & Price */}
-          <div>
-            <p className="text-[#190C24]/60 text-sm mb-2">
-              <strong>Category:</strong> {service.category}
-            </p>
-            <p className="text-[#190C24]/60 text-sm mb-2">
-              <strong>Price:</strong> {service.price}
-            </p>
-          </div>
-
-          {/* Vendor Info */}
-          <div>
-            <p className="text-[#190C24]/60 text-sm mb-2">
-              <strong>Vendor:</strong> {service.vendorName || "Not specified"}
-            </p>
-            {session?.user.role !== "admin" && !isVendorOwnService && (
-              <p className="text-[#190C24]/60 text-sm small">
-                {service.vendorId
-                  ? "Contact vendor through platform"
-                  : "Vendor not listed"}
+            <div className="mt-6">
+              <h1 className="text-3xl font-semibold tracking-tight text-[#190C24] sm:text-4xl">
+                {service.title}
+              </h1>
+              <p className="mt-3 text-sm leading-relaxed text-[#190C24]/65">
+                {service.description}
               </p>
-            )}
+
+              <div className="mt-6 grid gap-4 sm:grid-cols-2">
+                <div className="rounded-2xl border border-black/10 bg-white p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#190C24]/45">
+                    Vendor
+                  </p>
+                  <p className="mt-1 text-sm font-medium text-[#190C24]">
+                    {service.vendorName || "Not specified"}
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-black/10 bg-white p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#190C24]/45">
+                    Starting price
+                  </p>
+                  <p className="mt-1 text-sm font-semibold text-[#D81B7E]">
+                    {formatPrice(service.price)}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Booking panel */}
+          <div className="lg:col-span-2">
+            <div className="sticky top-24 rounded-3xl border border-black/10 bg-white p-6 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#190C24]/45">
+                Request this service
+              </p>
+              <p className="mt-1 text-2xl font-bold text-[#190C24]">
+                {formatPrice(service.price)}
+              </p>
+
+              {isAdmin ? (
+                <p className="mt-5 rounded-xl bg-[#FDFBFC] px-4 py-3 text-sm text-[#190C24]/60">
+                  Admins can&apos;t create customer bookings. Use the{" "}
+                  <Link href="/dashboard/services" className="font-medium text-[#D81B7E] hover:underline">
+                    service manager
+                  </Link>{" "}
+                  to approve or unpublish this listing.
+                </p>
+              ) : isVendorOwnService ? (
+                <p className="mt-5 rounded-xl bg-[#FDFBFC] px-4 py-3 text-sm text-[#190C24]/60">
+                  This is your own listing. Manage it from{" "}
+                  <Link href="/vendor/my-services" className="font-medium text-[#D81B7E] hover:underline">
+                    My services
+                  </Link>
+                  .
+                </p>
+              ) : (
+                <>
+                  {bookingError && (
+                    <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+                      {bookingError}
+                    </div>
+                  )}
+                  {bookingSuccess && (
+                    <div className="mt-4 rounded-xl border border-[#10B981]/25 bg-[#10B981]/10 px-4 py-3 text-sm text-[#0F9D76]">
+                      {bookingSuccess}
+                    </div>
+                  )}
+
+                  <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+                    <label className="block">
+                      <span className="mb-1.5 block text-sm font-medium text-[#190C24]">
+                        Event date
+                      </span>
+                      <input
+                        type="date"
+                        name="eventDate"
+                        required
+                        value={formData.eventDate}
+                        onChange={(e) =>
+                          setFormData((prev) => ({ ...prev, eventDate: e.target.value }))
+                        }
+                        className="w-full rounded-xl border border-black/10 px-4 py-2.5 text-sm text-[#190C24] transition focus:border-[#D81B7E] focus:outline-none focus:ring-2 focus:ring-[#D81B7E]/30"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <span className="mb-1.5 block text-sm font-medium text-[#190C24]">
+                        Location
+                      </span>
+                      <input
+                        type="text"
+                        name="eventLocation"
+                        placeholder="Venue or city"
+                        value={formData.eventLocation}
+                        onChange={(e) =>
+                          setFormData((prev) => ({ ...prev, eventLocation: e.target.value }))
+                        }
+                        className="w-full rounded-xl border border-black/10 px-4 py-2.5 text-sm text-[#190C24] placeholder-[#190C24]/40 transition focus:border-[#D81B7E] focus:outline-none focus:ring-2 focus:ring-[#D81B7E]/30"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <span className="mb-1.5 block text-sm font-medium text-[#190C24]">
+                        Message
+                      </span>
+                      <textarea
+                        name="message"
+                        rows={3}
+                        placeholder="Tell the vendor about your plans…"
+                        value={formData.message}
+                        onChange={(e) =>
+                          setFormData((prev) => ({ ...prev, message: e.target.value }))
+                        }
+                        className="w-full rounded-xl border border-black/10 px-4 py-2.5 text-sm text-[#190C24] placeholder-[#190C24]/40 transition focus:border-[#D81B7E] focus:outline-none focus:ring-2 focus:ring-[#D81B7E]/30"
+                      />
+                    </label>
+
+                    <button
+                      type="submit"
+                      disabled={isBooking}
+                      className="w-full rounded-full bg-linear-to-r from-[#D81B7E] to-[#FA4796] px-6 py-3 text-sm font-semibold text-white shadow-sm shadow-[#D81B7E]/25 transition hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D81B7E] disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {isBooking ? "Sending request…" : "Send booking request"}
+                    </button>
+
+                    <p className="text-center text-xs text-[#190C24]/45">
+                      You won&apos;t be charged until the vendor accepts.
+                    </p>
+                  </form>
+                </>
+              )}
+            </div>
           </div>
         </div>
-
-        {/* Booking CTA */}
-        {session?.user.role !== "admin" ? (
-          <>
-            {isVendorOwnService ? (
-              <p className="mt-6 text-[#190C24]/60 text-sm">
-                You cannot book your own service. Contact the vendor directly.
-              </p>
-            ) : (
-              <div className="mt-6">
-                {/* Show "Already Booked" feedback if applicable */}
-                {bookingError && (
-                  <div className="mb-3 p-3 rounded-xl bg-yellow-50 border border-yellow-200 text-yellow-800 text-sm">
-                    <p>{bookingError}</p>
-                  </div>
-                )}
-
-                {/* Booking Form */}
-                <form onSubmit={handleSubmit} className="space-y-4">
-                  <div>
-                    <label className="block text-sm text-[#190C24] mb-2">
-                      Event Date
-                    </label>
-                    <input
-                      type="date"
-                      name="eventDate"
-                      value={formData.eventDate}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          eventDate: e.target.value,
-                        })
-                      }
-                      className="w-full px-4 py-3 rounded-xl bg-white border border-black/10 placeholder-[#190C24]/60 focus:outline-none focus:ring-2 focus:ring-[#D81B7E]"
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-sm text-[#190C24] mb-2">
-                      Event Location
-                    </label>
-                    <input
-                      type="text"
-                      name="eventLocation"
-                      value={formData.eventLocation}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          eventLocation: e.target.value,
-                        })
-                      }
-                      className="w-full px-4 py-3 rounded-xl bg-white border border-black/10 placeholder-[#190C24]/60 focus:outline-none focus:ring-2 focus:ring-[#D81B7E]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-sm text-[#190C24] mb-2">
-                      Additional Message
-                    </label>
-                    <textarea
-                      name="message"
-                      rows={3}
-                      value={formData.message}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          message: e.target.value,
-                        })
-                      }
-                      className="w-full px-4 py-3 rounded-xl bg-white border border-black/10 placeholder-[#190C24]/60 focus:outline-none focus:ring-2 focus:ring-[#D81B7E]"
-                      placeholder="e.g., Looking for weekend availability, specific requirements..."
-                    ></textarea>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isBooking}
-                    className="w-full px-6 py-3 rounded-xl bg-[#D81B7E]/20 text-sm font-medium text-[#D81B7E] hover:bg-[#D81B7E]/30 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D81B7E]"
-                  >
-                    {isBooking ? (
-                      "Submitting..."
-                    ) : (
-                      "Book this service"
-                    )}
-                  </button>
-                </form>
-              </div>
-            )}
-          </>
-        ) : (
-          <div className="mt-6 text-center">
-            <p className="text-[#190C24]/60 text-sm">
-              Admins cannot create customer bookings. Contact vendors directly.
-            </p>
-          </div>
-        )}
-
-        {/* Admin note: can view any service details */}
-        {session?.user.role === "admin" && (
-          <p className="mt-3 text-xs text-[#190C24]/60]">
-            Admin: Can modify or remove any service.
-          </p>
-        )}
       </div>
     </div>
   );

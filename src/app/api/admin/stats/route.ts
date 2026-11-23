@@ -1,4 +1,6 @@
+import { headers } from "next/headers";
 import { MongoClient } from "mongodb";
+import { auth } from "@/lib/auth";
 
 let client: MongoClient | null = null;
 
@@ -26,26 +28,33 @@ export interface AdminStats {
 /** Fetch admin dashboard statistics from the database */
 export async function GET() {
   try {
+    const session = await auth.api.getSession({ headers: await headers() });
+
+    if (!session || session.user.role !== "admin") {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
     const mongo = ensureClient();
     await mongo.connect();
     const db = mongo.db("mywedding");
 
-    // Total users: count all users in the auth users collection
     const usersCollection = db.collection("users");
-    const totalUsers = await usersCollection.countDocuments({});
-    const totalVendors = await usersCollection.countDocuments({ role: "vendor" });
-    const totalCustomers = await usersCollection.countDocuments({ role: "user" });
-
-    // Total services: count approved & active services
     const servicesCollection = db.collection("services");
-    const totalServices = await servicesCollection.countDocuments({ approved: true, active: true });
-
-    // Pending services: count pending bookings
     const bookingsCollection = db.collection("bookings");
-    const pendingServices = await bookingsCollection.countDocuments({ status: "pending" });
 
-    // Total transactions: count all bookings (each booking is a transaction)
-    const totalTransactions = await bookingsCollection.countDocuments({});
+    const [totalUsers, totalVendors, totalCustomers, totalServices, pendingBookings, totalTransactions, pendingServices] =
+      await Promise.all([
+        usersCollection.countDocuments({}),
+        usersCollection.countDocuments({ role: "vendor" }),
+        usersCollection.countDocuments({ role: "user" }),
+        servicesCollection.countDocuments({ approved: true, active: true }),
+        bookingsCollection.countDocuments({ status: "pending" }),
+        bookingsCollection.countDocuments({}),
+        servicesCollection.countDocuments({ approved: false }),
+      ]);
 
     const stats: AdminStats = {
       totalUsers,
@@ -56,7 +65,7 @@ export async function GET() {
       totalTransactions,
     };
 
-    return new Response(JSON.stringify({ stats }), {
+    return new Response(JSON.stringify({ stats, pendingBookings }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });

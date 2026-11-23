@@ -1,172 +1,200 @@
 "use client";
 
-import Footer from "@/components/Footer";
 import Image from "next/image";
 import Link from "next/link";
-import { useState, useEffect } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { useSession } from "@/lib/auth-client";
+import AccountShell, { EmptyState, LoadingState } from "@/components/AccountShell";
+import { formatPrice, serviceStatusStyles } from "@/lib/format";
+
+interface VendorService {
+  id: string;
+  title: string;
+  category: string;
+  price: string;
+  image: string;
+  approved: boolean;
+  active: boolean;
+}
+
+function serviceStatus(service: VendorService): "active" | "pending" | "inactive" {
+  if (!service.approved) return "pending";
+  if (!service.active) return "inactive";
+  return "active";
+}
+
+const statusText: Record<"active" | "pending" | "inactive", string> = {
+  active: "Live",
+  pending: "Pending approval",
+  inactive: "Inactive",
+};
 
 export default function VendorMyServicesPage() {
-  const [services, setServices] = useState<Array<{
-    id: string;
-    title: string;
-    category: string;
-    price: string;
-    image: string;
-    status: "active" | "pending" | "inactive";
-  }>>([]);
+  const { data: session, isPending } = useSession();
+  const router = useRouter();
 
-  const [loading, setLoading] = useState<boolean>(true);
+  const [services, setServices] = useState<VendorService[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  // Fetch services from API on mount
   useEffect(() => {
+    if (!isPending && !session) {
+      router.push("/login");
+    }
+  }, [isPending, session, router]);
+
+  useEffect(() => {
+    if (isPending || !session) return;
+
+    let cancelled = false;
+
     async function fetchServices() {
+      setLoading(true);
+      setError(null);
       try {
-        const response = await fetch("/api/vendor/services?vendorId=vendor_123");
-
-        if (!response.ok) {
-          const errData = await response.json();
-          throw new Error(errData.error || "Failed to fetch services");
-        }
-
-        const result = await response.json();
-        // Transform API response to component format
-        // Services from API have approved/active fields, we map to status
-        const fetchedServices = result.services?.map((s: any) => ({
-          id: s.id,
-          title: s.title,
-          category: s.category,
-          price: s.price,
-          image: s.image,
-          // Map approved/active to status
-          status: (!s.approved ? "inactive" : !s.active ? "pending" : "active"),
-        })) || [];
-
-        setServices(fetchedServices);
-        setLoading(false);
-      } catch (err: any) {
-        setError(err.message || "Failed to fetch services");
-        setLoading(false);
+        const res = await fetch("/api/vendor/services", { cache: "no-store" });
+        const result = await res.json();
+        if (!res.ok) throw new Error(result.error || "Failed to fetch services");
+        if (!cancelled) setServices((result.services ?? []) as VendorService[]);
+      } catch (err) {
+        if (!cancelled) setError((err as Error).message || "Failed to fetch services");
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     }
 
     fetchServices();
-  }, []);
 
-  function getStatusClass(status: string) {
-    if (status === "active") return "bg-green-100 text-green-800";
-    if (status === "pending") return "bg-yellow-100 text-yellow-800";
-    return "bg-red-100 text-red-800";
-  }
+    return () => {
+      cancelled = true;
+    };
+  }, [isPending, session]);
 
-  function getStatusText(status: string) {
-    if (status === "active") return "Active";
-    if (status === "pending") return "Pending";
-    return "Inactive";
+  async function handleDelete(serviceId: string) {
+    if (deletingId) return;
+    if (!window.confirm("Delete this service? This cannot be undone.")) return;
+
+    setDeletingId(serviceId);
+    setError(null);
+
+    try {
+      const res = await fetch(
+        `/api/vendor/services?serviceId=${encodeURIComponent(serviceId)}`,
+        { method: "DELETE" }
+      );
+      const result = await res.json();
+      if (!res.ok) throw new Error(result.error || "Failed to delete service");
+      setServices((prev) => prev.filter((s) => s.id !== serviceId));
+    } catch (err) {
+      setError((err as Error).message || "Failed to delete service");
+    } finally {
+      setDeletingId(null);
+    }
   }
 
   return (
-    <div className="min-h-screen bg-white">
-      {/* Topbar */}
-      <header
-        className="border-b border-black/10 bg-white sticky top-0 z-10 shadow-sm"
-      >
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 flex items-center justify-between h-16">
-          <div className="hidden sm:flex items-center gap-2">
-            <Link
-              href="/"
-              aria-label="MyWedding — Plan your wedding, your way"
-              className="flex items-center gap-2"
-            >
-              <Image
-                src="/images/MyWedding-Logo-dark.png"
-                alt="MyWedding"
-                width={40}
-                height={40}
-                className="h-6 w-6"
-              />
-              <span className="text-[13px] font-medium text-[#190C24]">
-                MyWedding
-              </span>
-            </Link>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <span className="text-sm font-medium text-[#190C24]">
-              Vendor
-            </span>
-
-            <button
-              onClick={() => window.alert("Sign out clicked")}
-              className="ml-4 text-sm text-[#D81B7E] hover:underline"
-            >
-              Sign out
-            </button>
-          </div>
+    <AccountShell
+      title="My services"
+      description="Manage the listings customers see in the marketplace."
+      actions={
+        <Link
+          href="/vendor/add-service"
+          className="hidden items-center justify-center rounded-full bg-linear-to-r from-[#D81B7E] to-[#FA4796] px-4 py-2 text-sm font-semibold text-white shadow-sm shadow-[#D81B7E]/25 transition hover:brightness-110 sm:inline-flex"
+        >
+          Add service
+        </Link>
+      }
+    >
+      {error && (
+        <div className="mb-6 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-800">
+          {error}
         </div>
-      </header>
+      )}
 
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8">
-        <h2 className="text-2xl font-semibold text-[#190C24] mb-6">
-          My Services
-        </h2>
-
-        {error && (
-          <div className="mb-4 p-4 rounded-xl bg-red-50 border border-red-200 text-red-800">
-            <p className="text-sm">{error}</p>
-          </div>
-        )}
-
-        {loading && services.length === 0 && (
-          <div className="grid grid-cols-1 gap-6 py-12">
-            <div className="col-span-2 rounded-2xl border border-black/10 bg-white/95 backdrop-blur p-8">
-              <p className="text-center text-[#190C24]/60">Loading services...</p>
-            </div>
-          </div>
-        )}
-
-        {/* Services table */}
-        <div className="overflow-x-auto">
-          <div className="grid grid-cols-6 gap-4">
-            <div className="col-span-6 py-4 border-b border-black/10 font-medium text-xs text-[#190C24] uppercase tracking-wider">
-              <div className="flex">
-              <span className="w-24">Service</span>
-              <span className="w-12 text-right">Price</span>
-              <span className="w-12 text-center">Status</span>
-              <span className="w-12 text-center">Actions</span>
-              </div>
-            </div>
-
-            {services.length === 0 && !loading && (
-              <div className="border-b border-black/10 py-4 flex">
-                <div className="flex-1">No services found</div>
-                <div className="w-12 text-right"></div>
-                <div className="w-12 text-center"></div>
-                <div className="w-12 text-center"></div>
-              </div>
-            )}
-
-            {services.map((service) => (
-              <div
+      {loading ? (
+        <LoadingState label="Loading your services…" />
+      ) : services.length === 0 ? (
+        <EmptyState
+          title="No services yet"
+          description="Publish your first listing to start receiving booking requests."
+          action={
+            <Link
+              href="/vendor/add-service"
+              className="inline-flex items-center justify-center rounded-full bg-linear-to-r from-[#D81B7E] to-[#FA4796] px-5 py-2.5 text-sm font-semibold text-white shadow-sm shadow-[#D81B7E]/25 transition hover:brightness-110"
+            >
+              Add your first service
+            </Link>
+          }
+        />
+      ) : (
+        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          {services.map((service) => {
+            const status = serviceStatus(service);
+            return (
+              <article
                 key={service.id}
-                className="border-b border-black/10 py-4 flex"
+                className="flex flex-col overflow-hidden rounded-2xl border border-black/10 bg-white shadow-sm transition hover:shadow-md"
               >
-                <div className="flex-1">{service.title}</div>
-                <div className="w-12 text-right">${service.price}</div>
-                <div className="w-12 text-center">
-                  <span className={getStatusClass(service.status)}>
-                    {getStatusText(service.status)}
+                <div className="relative h-40 w-full bg-[#120A18]">
+                  {service.image ? (
+                    <Image
+                      src={service.image}
+                      alt={service.title}
+                      fill
+                      sizes="(max-width: 640px) 100vw, 33vw"
+                      unoptimized
+                      className="object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full items-center justify-center text-sm text-white/50">
+                      {service.category}
+                    </div>
+                  )}
+                  <span
+                    className={`absolute right-3 top-3 rounded-full border px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] ${serviceStatusStyles(
+                      status
+                    )}`}
+                  >
+                    {statusText[status]}
                   </span>
                 </div>
-                <div className="w-12 text-center">
-                  <button className="text-xs text-[#D81B7E] hover:underline">Edit</button>
-                  <button className="text-xs text-[#FA4796] hover:underline">Delete</button>
+
+                <div className="flex flex-1 flex-col gap-3 p-5">
+                  <div>
+                    <h3 className="text-base font-semibold text-[#190C24]">
+                      {service.title}
+                    </h3>
+                    <p className="text-xs uppercase tracking-[0.1em] text-[#190C24]/45">
+                      {service.category}
+                    </p>
+                  </div>
+                  <p className="text-lg font-semibold text-[#D81B7E]">
+                    {formatPrice(service.price)}
+                  </p>
+                  <div className="mt-auto flex items-center gap-2">
+                    <Link
+                      href={`/services/${service.id}`}
+                      className="flex-1 rounded-xl border border-black/10 px-3 py-2 text-center text-xs font-medium text-[#190C24]/70 transition hover:border-[#D81B7E]/30 hover:text-[#D81B7E]"
+                    >
+                      Preview
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(service.id)}
+                      disabled={deletingId === service.id}
+                      className="flex-1 rounded-xl border border-red-200 px-3 py-2 text-xs font-medium text-red-600 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {deletingId === service.id ? "Deleting…" : "Delete"}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              </article>
+            );
+          })}
         </div>
-      </div>
-    </div>
+      )}
+    </AccountShell>
   );
 }

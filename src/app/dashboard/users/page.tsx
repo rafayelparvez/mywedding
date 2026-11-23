@@ -1,196 +1,167 @@
 "use client";
 
-import Image from "next/image";
-import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
+import { useSession } from "@/lib/auth-client";
+import AccountShell, { EmptyState, LoadingState } from "@/components/AccountShell";
+import UserAvatar from "@/components/UserAvatar";
+import { formatDate } from "@/lib/format";
+import type { UserRole } from "@/lib/roles";
 
-interface User {
+interface AdminUser {
   id: string;
   name: string | null;
-  email: string;
-  role: "user" | "vendor" | "admin";
+  email: string | null;
+  role: UserRole;
   image?: string | null;
-  createdAt: Date;
+  createdAt: string;
 }
 
+const roleStyles: Record<UserRole, string> = {
+  admin: "bg-[#D81B7E]/10 text-[#C2146B]",
+  vendor: "bg-[#FA4796]/10 text-[#C2146B]",
+  user: "bg-[#10B981]/10 text-[#0F9D76]",
+};
+
 export default function UsersPage() {
-  const [users, setUsers] = useState<User[]>([]);
+  const { data: session, isPending } = useSession();
+  const router = useRouter();
+
+  const [users, setUsers] = useState<AdminUser[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
 
-  // Fetch all users from the API
   useEffect(() => {
+    if (!isPending && !session) {
+      router.push("/login");
+    }
+  }, [isPending, session, router]);
+
+  useEffect(() => {
+    if (isPending || !session) return;
+
+    let cancelled = false;
+
     async function loadUsers() {
+      setIsLoading(true);
+      setError(null);
       try {
-        const response = await fetch("/api/admin/users", {
-          cache: "no-store",
-        });
-        if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          throw new Error(errData.error || "Failed to fetch users");
-        }
-        const data = await response.json();
-        setUsers(data.users);
+        const res = await fetch("/api/admin/users", { cache: "no-store" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Failed to fetch users");
+        if (!cancelled) setUsers((data.users ?? []) as AdminUser[]);
       } catch (err) {
-        console.error("Error fetching users:", err);
-        setError(err instanceof Error ? err.message : "Failed to load users");
+        if (!cancelled) setError((err as Error).message || "Failed to load users");
       } finally {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     }
 
     loadUsers();
-  }, []);
 
-  if (isLoading) {
-    return (
-      <div className="min-h-screen p-8">
-        <p className="text-lg text-[#190C24]">Loading users...</p>
-      </div>
-    );
-  }
+    return () => {
+      cancelled = true;
+    };
+  }, [isPending, session]);
 
-  if (error) {
-    return (
-      <div className="min-h-screen p-8">
-        <p className="text-red-600 text-lg">{error}</p>
-        <button
-          onClick={() => window.location.reload()}
-          className="mt-4 inline-flex items-center justify-center rounded-full bg-[#D81B7E]/20 px-4 py-2 text-sm font-medium text-[#D81B7E] hover:bg-[#D81B7E]/30 transition-colors"
-        >
-          Retry
-        </button>
-      </div>
+  const filtered = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    if (!term) return users;
+    return users.filter((user) =>
+      `${user.name ?? ""} ${user.email ?? ""} ${user.role}`
+        .toLowerCase()
+        .includes(term)
     );
-  }
+  }, [users, query]);
 
   return (
-    <div className="min-h-screen bg-white">
-      {/* Topbar */}
-      <header
-        className="border-b border-black/10 bg-white sticky top-0 z-10 shadow-sm"
-      >
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 flex items-center justify-between h-16">
-          <div className="hidden sm:flex items-center gap-2">
-            <Link
-              href="/"
-              aria-label="MyWedding — Plan your wedding, your way"
-              className="flex items-center gap-2"
-            >
-              <Image
-                src="/images/MyWedding-Logo-dark.png"
-                alt="MyWedding"
-                width={40}
-                height={40}
-                className="h-6 w-6"
-              />
-              <span className="text-[13px] font-medium text-[#190C24]">
-                MyWedding
-              </span>
-            </Link>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <span className="text-sm font-medium text-[#190C24]">
-              Manage Users
-            </span>
-          </div>
+    <AccountShell
+      title="Manage users"
+      description="Every account registered on MyWedding, newest first."
+    >
+      {error && (
+        <div className="mb-6 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-800">
+          {error}
         </div>
-      </header>
+      )}
 
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8">
-        <div className="mb-6">
-          <h2 className="text-2xl font-semibold text-[#190C24]">
-            Registered Users
-          </h2>
-          <p className="text-[#190C24]/60 text-sm">
-            Total: {users.length}
-          </p>
-        </div>
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-[#190C24]/55">
+          {users.length} total {users.length === 1 ? "account" : "accounts"}
+        </p>
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search name, email or role…"
+          className="w-full max-w-xs rounded-full border border-black/10 bg-white px-4 py-2.5 text-sm text-[#190C24] placeholder-[#190C24]/40 transition focus:border-[#D81B7E] focus:outline-none focus:ring-2 focus:ring-[#D81B7E]/30"
+        />
+      </div>
 
-        {users.length === 0 ? (
-          <div className="p-8 text-center text-[#190C24]/60">
-            <p>No users found.</p>
-          </div>
-        ) : (
+      {isLoading ? (
+        <LoadingState label="Loading users…" />
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          title={users.length === 0 ? "No users found" : "No matching users"}
+          description={
+            users.length === 0
+              ? "Accounts will appear here as people register."
+              : "Try a different search term."
+          }
+        />
+      ) : (
+        <div className="overflow-hidden rounded-2xl border border-black/10 bg-white shadow-sm">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-max">
-              <thead>
-                <tr className="border-b border-black/10">
-                  <th className="text-left p-3 text-xs font-medium text-[#190C24] uppercase tracking-[0.1em]">
-                    Name
-                  </th>
-                  <th className="text-left p-3 text-xs font-medium text-[#190C24] uppercase tracking-[0.1em]">
-                    Email
-                  </th>
-                  <th className="text-left p-3 text-xs font-medium text-[#190C24] uppercase tracking-[0.1em]">
-                    Role
-                  </th>
-                  <th className="text-left p-3 text-xs font-medium text-[#190C24] uppercase tracking-[0.1em]">
-                    Joined
-                  </th>
+            <table className="w-full min-w-[42rem] text-left">
+              <thead className="bg-[#FDFBFC]">
+                <tr className="text-[11px] uppercase tracking-[0.1em] text-[#190C24]/50">
+                  <th className="px-5 py-3 font-semibold">User</th>
+                  <th className="px-5 py-3 font-semibold">Email</th>
+                  <th className="px-5 py-3 font-semibold">Role</th>
+                  <th className="px-5 py-3 font-semibold">Joined</th>
                 </tr>
               </thead>
-              <tbody>
-                {users.map((user) => (
-                  <tr
-                    key={user.id}
-                    className="border-b border-black/10 hover:bg-[#F9FAFB]"
-                  >
-                    <td className="p-3">
-                      {user.image
-                        ? (
-                          <Image
-                            src={user.image}
-                            alt={user.name || "User"}
-                            width={40}
-                            height={40}
-                            className="rounded-full object-cover"
-                          />
-                        )
-                        : (
-                          <span className="text-sm font-medium text-[#190C24]">
-                            {user.name || "Unknown"}
-                          </span>
-                        )}
+              <tbody className="divide-y divide-black/5">
+                {filtered.map((user) => (
+                  <tr key={user.id} className="transition hover:bg-[#FDFBFC]">
+                    <td className="px-5 py-3">
+                      <div className="flex items-center gap-3">
+                        <UserAvatar
+                          image={user.image}
+                          name={user.name || user.email}
+                          className="h-9 w-9"
+                        />
+                        <span className="text-sm font-medium text-[#190C24]">
+                          {user.name || "Unnamed user"}
+                        </span>
+                      </div>
                     </td>
-                    <td className="p-3 line-clamp-1">
+                    <td className="px-5 py-3">
                       <a
-                        href={`mailto:${user.email}`}
-                        className="text-[#190C24] hover:text-[#D81B7E] transition-colors"
+                        href={`mailto:${user.email ?? ""}`}
+                        className="text-sm text-[#190C24]/70 transition hover:text-[#D81B7E]"
                       >
-                        {user.email}
+                        {user.email || "—"}
                       </a>
                     </td>
-                    <td className="p-3">
+                    <td className="px-5 py-3">
                       <span
-                        className={
-                          user.role === "admin"
-                            ? "inline-flex items-center gap-2 px-2.5 py-0.5 rounded text-xs font-medium bg-[#FA4796]/10 text-[#FA4796]"
-                            : user.role === "vendor"
-                              ? "inline-flex items-center gap-2 px-2.5 py-0.5 rounded text-xs font-medium bg-[#FA4796]/10 text-[#FA4796]"
-                              : "inline-flex items-center gap-2 px-2.5 py-0.5 rounded text-xs font-medium bg-[#10B981]/10 text-[#10B981]"
-                        }
+                        className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] ${roleStyles[user.role]}`}
                       >
-                        {user.role === "admin"
-                          ? "Admin"
-                          : user.role === "vendor"
-                            ? "Vendor"
-                            : "User"}
+                        {user.role}
                       </span>
                     </td>
-                    <td className="p-3">
-                      <p className="text-xs text-[#190C24]/60">
-                        {user.createdAt.toLocaleDateString()}
-                      </p>
+                    <td className="px-5 py-3 text-sm text-[#190C24]/60">
+                      {formatDate(user.createdAt)}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        )}
-      </div>
-    </div>
+        </div>
+      )}
+    </AccountShell>
   );
 }

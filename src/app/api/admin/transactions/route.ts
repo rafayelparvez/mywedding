@@ -1,4 +1,6 @@
+import { headers } from "next/headers";
 import { MongoClient } from "mongodb";
+import { auth } from "@/lib/auth";
 
 let client: MongoClient | null = null;
 
@@ -21,48 +23,65 @@ interface Transaction {
   vendorId?: string;
   vendorName?: string;
   status: "pending" | "accepted" | "rejected";
-  amount?: string;
-  createdAt: Date;
-  respondedAt?: Date;
+  createdAt: string;
+  respondedAt?: string;
   userEmail?: string;
 }
 
 export async function GET() {
   try {
+    const session = await auth.api.getSession({ headers: await headers() });
+
+    if (!session || session.user.role !== "admin") {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
     const mongo = ensureClient();
     await mongo.connect();
     const db = mongo.db("mywedding");
 
     // Fetch all bookings/transactions
-    const bookingsCollection = db.collection("bookings");
-    const allBookings = await bookingsCollection
+    const allBookings = await db
+      .collection("bookings")
       .find({})
       .sort({ createdAt: -1 })
       .toArray();
 
-    // Fetch all users to get email addresses
-    const usersCollection = db.collection("users");
-    const users = await usersCollection.find({}).toArray();
+    // Map both the better-auth `id` and the Mongo `_id` so older records
+    // (which reference the Mongo `_id`) still resolve to an email.
+    const users = await db.collection("users").find({}).toArray();
     const userMap = new Map<string, string>();
     users.forEach((u) => {
-      userMap.set(u._id.toString(), u.email ?? "unknown@email.com");
+      const email = String(u.email ?? "unknown");
+      if (u.id) userMap.set(String(u.id), email);
+      if (u._id) userMap.set(u._id.toString(), email);
     });
 
-    const formattedTransactions: Transaction[] = allBookings.map((b) => ({
-      id: b.id,
-      userId: b.userId,
-      serviceId: b.serviceId,
-      serviceTitle: b.serviceTitle,
-      vendorId: b.vendorId,
-      vendorName: b.vendorName,
-      status: b.status,
-      amount: undefined, // Could be enhanced with payment data
-      createdAt: b.createdAt instanceof Date ? b.createdAt : new Date(b.createdAt),
-      respondedAt: b.respondedAt instanceof Date ? b.respondedAt : b.respondedAt ? new Date(b.respondedAt) : undefined,
-      userEmail: userMap.get(b.userId) || "unknown",
+    const formatted: Transaction[] = allBookings.map((b) => ({
+      id: String(b.id ?? b._id),
+      userId: String(b.userId ?? ""),
+      serviceId: String(b.serviceId ?? ""),
+      serviceTitle: String(b.serviceTitle ?? ""),
+      vendorId: b.vendorId ? String(b.vendorId) : undefined,
+      vendorName: b.vendorName ? String(b.vendorName) : undefined,
+      status: (b.status as Transaction["status"]) ?? "pending",
+      createdAt:
+        b.createdAt instanceof Date
+          ? b.createdAt.toISOString()
+          : new Date(String(b.createdAt ?? Date.now())).toISOString(),
+      respondedAt:
+        b.respondedAt instanceof Date
+          ? b.respondedAt.toISOString()
+          : b.respondedAt
+            ? new Date(String(b.respondedAt)).toISOString()
+            : undefined,
+      userEmail: userMap.get(String(b.userId ?? "")) ?? "unknown",
     }));
 
-    return new Response(JSON.stringify({ transactions: formattedTransactions }), {
+    return new Response(JSON.stringify({ transactions: formatted }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });

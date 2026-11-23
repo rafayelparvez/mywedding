@@ -1,66 +1,85 @@
-import { MongoClient } from "mongodb";
+import { headers } from "next/headers";
+import { auth } from "@/lib/auth";
+import { getAllServices, updateServiceFlags } from "@/lib/services";
 
-let client: MongoClient | null = null;
-
-function ensureClient(): MongoClient {
-  if (!client) {
-    const uri = process.env.BETTER_AUTH_DB_URI;
-    if (!uri) {
-      throw new Error("BETTER_AUTH_DB_URI environment variable is not set");
-    }
-    client = new MongoClient(uri);
-  }
-  return client;
-}
-
-interface AdminService {
-  id: string;
-  title: string;
-  description: string;
-  category: string;
-  price: string;
-  image: string;
-  approved: boolean;
-  active: boolean;
-  createdAt: Date;
-  vendorId?: string;
-  vendorName?: string;
+async function requireAdmin() {
+  const session = await auth.api.getSession({ headers: await headers() });
+  if (!session || session.user.role !== "admin") return null;
+  return session;
 }
 
 export async function GET() {
   try {
-    const mongo = ensureClient();
-    await mongo.connect();
-    const db = mongo.db("mywedding");
+    const session = await requireAdmin();
 
-    // Fetch all approved & active services from the database
-    const servicesCollection = db.collection("services");
-    const services = await servicesCollection
-      .find({ approved: true, active: true })
-      .sort({ createdAt: -1 })
-      .toArray();
+    if (!session) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
 
-    const formattedServices: AdminService[] = services.map((s) => ({
-      id: s._id.toString(),
-      title: s.title,
-      description: s.description,
-      category: s.category,
-      price: s.price,
-      image: s.image,
-      approved: s.approved,
-      active: s.active,
-      createdAt: s.createdAt instanceof Date ? s.createdAt : new Date(s.createdAt),
-      vendorId: s.vendorId,
-      vendorName: s.vendorName,
-    }));
+    const services = await getAllServices();
 
-    return new Response(JSON.stringify({ services: formattedServices }), {
+    return new Response(JSON.stringify({ services }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
   } catch (err) {
-    console.error("Admin services API error:", err);
+    console.error("Admin services error:", err);
     return new Response(JSON.stringify({ error: "Failed to fetch services" }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+}
+
+export async function PATCH(request: Request) {
+  try {
+    const session = await requireAdmin();
+
+    if (!session) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const body = await request.json();
+    const serviceId = typeof body?.serviceId === "string" ? body.serviceId : "";
+    const approved = typeof body?.approved === "boolean" ? body.approved : undefined;
+    const active = typeof body?.active === "boolean" ? body.active : undefined;
+
+    if (!serviceId) {
+      return new Response(JSON.stringify({ error: "Service ID is required" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (approved === undefined && active === undefined) {
+      return new Response(JSON.stringify({ error: "Nothing to update" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const updated = await updateServiceFlags(serviceId, { approved, active });
+
+    if (!updated) {
+      return new Response(JSON.stringify({ error: "Service not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    return new Response(JSON.stringify({ success: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch (err) {
+    console.error("Admin update service error:", err);
+    return new Response(JSON.stringify({ error: "Failed to update service" }), {
       status: 500,
       headers: { "Content-Type": "application/json" },
     });

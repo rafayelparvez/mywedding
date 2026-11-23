@@ -1,325 +1,263 @@
 "use client";
 
-import Footer from "@/components/Footer";
 import Image from "next/image";
 import Link from "next/link";
-import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
+import { useSession } from "@/lib/auth-client";
+import AccountShell, { LoadingState } from "@/components/AccountShell";
+import { createServiceImageDataUrl } from "@/lib/images";
+
+const CATEGORIES = [
+  { value: "venue", label: "Venue" },
+  { value: "photography", label: "Photography" },
+  { value: "catering", label: "Catering" },
+  { value: "florist", label: "Florist" },
+  { value: "officiant", label: "Officiant" },
+  { value: "attire", label: "Attire" },
+];
 
 export default function VendorAddServicePage() {
-  // Form state
-  const [formData, setFormData] = useState({
+  const { data: session, isPending } = useSession();
+  const router = useRouter();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [form, setForm] = useState({
     title: "",
     category: "venue",
     price: "",
     description: "",
     location: "",
-    vendorId: "",
-    vendorName: "",
   });
-
+  const [images, setImages] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-  const [loading, setLoading] = useState<boolean>(false);
+  const [loading, setLoading] = useState(false);
+  const [processingImages, setProcessingImages] = useState(false);
 
-  const categories = [
-    { value: "venue", label: "Venue" },
-    { value: "photography", label: "Photography" },
-    { value: "catering", label: "Catering" },
-    { value: "florist", label: "Florist" },
-    { value: "officiant", label: "Officiant" },
-    { value: "attire", label: "Attire" },
-  ];
+  useEffect(() => {
+    if (!isPending && !session) {
+      router.push("/login");
+    }
+  }, [isPending, session, router]);
 
-  // Image state: stores data URLs of selected images
-  const [selectedImages, setSelectedImages] = useState<string[]>([]);
-
-  function handleTitleChange(e: React.ChangeEvent<HTMLInputElement>) {
-    setFormData({ ...formData, title: e.target.value });
+  function update<K extends keyof typeof form>(key: K, value: string) {
+    setForm((prev) => ({ ...prev, [key]: value }));
   }
 
-  function handleLocationChange(e: React.ChangeEvent<HTMLInputElement>) {
-    setFormData({ ...formData, location: e.target.value });
-  }
+  async function handleImageSelect(event: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (files.length === 0) return;
 
-  function handleCategoryChange(e: React.ChangeEvent<HTMLSelectElement>) {
-    setFormData({ ...formData, category: e.target.value });
-  }
+    const remaining = 5 - images.length;
+    if (remaining <= 0) {
+      setError("You can add up to 5 photos.");
+      return;
+    }
 
-  function handlePriceChange(e: React.ChangeEvent<HTMLInputElement>) {
-    setFormData({ ...formData, price: e.target.value });
-  }
+    const selected = files.slice(0, remaining);
+    if (files.length > remaining) {
+      setError(`Only ${remaining} more photo${remaining === 1 ? "" : "s"} can be added.`);
+    } else {
+      setError(null);
+    }
 
-  function handleDescriptionChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
-    setFormData({ ...formData, description: e.target.value });
-  }
-
-  function handleImageSelect(e: React.ChangeEvent<HTMLInputElement>) {
-    const files = e.target.files;
-    if (!files) return;
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      setSelectedImages((prev) => {
-        // Avoid duplicates
-        if (prev.some((u) => u === e.target?.result as string)) return prev;
-        return [...prev, e.target?.result as string];
+    setProcessingImages(true);
+    try {
+      const prepared = await Promise.all(
+        selected.map((file) => createServiceImageDataUrl(file))
+      );
+      setImages((prev) => {
+        const next = [...prev];
+        for (const image of prepared) {
+          if (!next.includes(image)) next.push(image);
+        }
+        return next.slice(0, 5);
       });
-    };
-    reader.readAsDataURL(files[0]);
-    // Reset input to allow re-selecting same file
-    e.target.value = "";
+    } catch (err) {
+      setError((err as Error).message || "One of those images could not be prepared.");
+    } finally {
+      setProcessingImages(false);
+    }
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     setError(null);
     setSuccess(null);
+
+    if (!form.title.trim()) return setError("Service title is required.");
+    if (!form.price.trim()) return setError("Price is required.");
+    if (!/\d/.test(form.price)) {
+      return setError("Enter a valid price, for example 2500 or $2,500.");
+    }
+    if (!form.description.trim()) return setError("Description is required.");
+    if (processingImages) return setError("Please wait for your photos to finish processing.");
+    if (images.length === 0) return setError("Add at least one service image.");
+
     setLoading(true);
-
     try {
-      const title = formData.title.trim();
-      const category = formData.category;
-      const description = formData.description.trim();
-      const price = formData.price.trim();
+      const body = new FormData();
+      body.append("title", form.title.trim());
+      body.append("category", form.category);
+      body.append("description", form.description.trim());
+      body.append("price", form.price.trim());
+      body.append("location", form.location.trim());
+      images.forEach((image) => body.append("images", image));
 
-      // Validate required fields
-      if (!title) {
-        throw new Error("Service title is required");
-      }
-      if (!category) {
-        throw new Error("Category is required");
-      }
-      if (!price) {
-        throw new Error("Price is required");
-      }
-      if (selectedImages.length === 0) {
-        throw new Error("At least one service image is required");
-      }
-      if (!formData.vendorId) {
-        throw new Error("Vendor ID is required");
-      }
+      const res = await fetch("/api/vendor/services", { method: "POST", body });
+      const result = await res.json();
+      if (!res.ok) throw new Error(result.error || "Failed to submit service");
 
-      // Build FormData for API submission
-      const form = new FormData();
-      form.append("title", title);
-      form.append("category", category);
-      form.append("description", description);
-      form.append("price", price);
-      form.append("location", formData.location);
-
-      // Append each selected image as a string data URL
-      selectedImages.forEach((img) => {
-        form.append("images", img);
-      });
-
-      // Append vendor info
-      form.append("vendorId", formData.vendorId);
-      if (formData.vendorName) {
-        form.append("vendorName", formData.vendorName);
-      }
-
-      // Submit to API
-      const response = await fetch("/api/vendor/services", {
-        method: "POST",
-        body: form,
-      });
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(result.error || "Failed to create service");
-      }
-
-      setSuccess("Service submitted successfully! It's pending approval.");
-      setFormData({
-        title: "",
-        category: "venue",
-        price: "",
-        description: "",
-        location: "",
-        vendorId: "",
-        vendorName: "",
-      });
-      setSelectedImages([]);
-
-      // Reset success after 5 seconds
-      const timer = setTimeout(() => setSuccess(null), 5000);
-      return () => clearTimeout(timer);
-    } catch (err: any) {
-      setError(err.message || "Failed to submit service");
+      setSuccess("Service submitted — it will appear publicly once approved.");
+      setForm({ title: "", category: "venue", price: "", description: "", location: "" });
+      setImages([]);
+    } catch (err) {
+      setError((err as Error).message || "Failed to submit service");
     } finally {
       setLoading(false);
     }
   }
 
+  if (isPending || !session) {
+    return (
+      <AccountShell title="Add a service" description="Publish a new listing.">
+        <LoadingState label="Loading…" />
+      </AccountShell>
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-white">
-      {/* Topbar */}
-      <header
-        className="border-b border-black/10 bg-white sticky top-0 z-10 shadow-sm"
-      >
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 flex items-center justify-between h-16">
-          <div className="hidden sm:flex items-center gap-2">
-            <Link
-              href="/"
-              aria-label="MyWedding — Plan your wedding, your way"
-              className="flex items-center gap-2"
-            >
-              <Image
-                src="/images/MyWedding-Logo-dark.png"
-                alt="MyWedding"
-                width={40}
-                height={40}
-                className="h-6 w-6"
-              />
-              <span className="text-[13px] font-medium text-[#190C24]">
-                MyWedding
-              </span>
-            </Link>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <span className="text-sm font-medium text-[#190C24]">Vendor</span>
-
-            <button
-              onClick={() => window.location.href = "/"}
-              className="ml-4 text-sm text-[#D81B7E] hover:underline"
-            >
-              Back to Dashboard
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8">
-        <h2 className="text-2xl font-semibold text-[#190C24] mb-6">
-          Add New Service
-        </h2>
-
+    <AccountShell
+      title="Add a service"
+      description="New listings are reviewed before they appear in the marketplace."
+    >
+      <div className="max-w-2xl">
         {error && (
-          <div className="mb-4 p-4 rounded-xl bg-red-50 border border-red-200 text-red-800">
-            <p className="text-sm">{error}</p>
+          <div className="mb-5 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-800">
+            {error}
           </div>
         )}
-
         {success && (
-          <div className="mb-4 p-4 rounded-xl bg-green-50 border border-green-200 text-green-800">
-            <p className="text-sm">{success}</p>
+          <div className="mb-5 rounded-2xl border border-[#10B981]/25 bg-[#10B981]/10 px-5 py-4 text-sm text-[#0F9D76]">
+            {success}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="max-w-2xl space-y-6">
-          <div>
-            <label className="block text-sm text-[#190C24] mb-2">
-              Service Name
-            </label>
+        <form
+          onSubmit={handleSubmit}
+          className="space-y-6 rounded-2xl border border-black/10 bg-white p-6 shadow-sm sm:p-8"
+        >
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-medium text-[#190C24]">
+              Service name
+            </span>
             <input
-              name="title"
               type="text"
-              value={formData.title}
-              onChange={handleTitleChange}
-              className="w-full px-4 py-3 rounded-xl bg-white border border-black/10 placeholder-[#190C24]/60 focus:outline-none focus:ring-2 focus:ring-[#D81B7E]"
+              value={form.title}
+              onChange={(e) => update("title", e.target.value)}
               required
+              placeholder="e.g. Sunset Garden Ceremony"
+              className="w-full rounded-xl border border-black/10 px-4 py-3 text-sm text-[#190C24] placeholder-[#190C24]/40 transition focus:border-[#D81B7E] focus:outline-none focus:ring-2 focus:ring-[#D81B7E]/30"
             />
-          </div>
+          </label>
 
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm text-[#190C24] mb-2">
+          <div className="grid gap-5 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1.5 block text-sm font-medium text-[#190C24]">
                 Category
-              </label>
+              </span>
               <select
-                name="category"
-                value={formData.category}
-                onChange={handleCategoryChange}
-                className="w-full px-4 py-3 rounded-xl bg-white border border-black/10 placeholder-[#190C24]/60 focus:outline-none focus:ring-2 focus:ring-[#D81B7E]"
-                required
+                value={form.category}
+                onChange={(e) => update("category", e.target.value)}
+                className="w-full rounded-xl border border-black/10 bg-white px-4 py-3 text-sm text-[#190C24] transition focus:border-[#D81B7E] focus:outline-none focus:ring-2 focus:ring-[#D81B7E]/30"
               >
-                {categories.map((cat) => (
-                  <option key={cat.value} value={cat.value}>
-                    {cat.label}
+                {CATEGORIES.map((category) => (
+                  <option key={category.value} value={category.value}>
+                    {category.label}
                   </option>
                 ))}
               </select>
-            </div>
+            </label>
 
-            <div>
-              <label className="block text-sm text-[#190C24] mb-2">
-                Price
-              </label>
+            <label className="block">
+              <span className="mb-1.5 block text-sm font-medium text-[#190C24]">
+                Starting price
+              </span>
               <input
-                name="price"
                 type="text"
-                value={formData.price}
-                onChange={handlePriceChange}
-                className="w-full px-4 py-3 rounded-xl bg-white border border-black/10 placeholder-[#190C24]/60 focus:outline-none focus:ring-2 focus:ring-[#D81B7E]"
+                value={form.price}
+                onChange={(e) => update("price", e.target.value)}
                 required
+                placeholder="$2,500"
+                className="w-full rounded-xl border border-black/10 px-4 py-3 text-sm text-[#190C24] placeholder-[#190C24]/40 transition focus:border-[#D81B7E] focus:outline-none focus:ring-2 focus:ring-[#D81B7E]/30"
               />
-            </div>
+            </label>
           </div>
 
-          <div>
-            <label className="block text-sm text-[#190C24] mb-2">
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-medium text-[#190C24]">
               Location
-            </label>
+            </span>
             <input
-              name="location"
               type="text"
-              value={formData.location}
-              onChange={handleLocationChange}
-              className="w-full px-4 py-3 rounded-xl bg-white border border-black/10 placeholder-[#190C24]/60 focus:outline-none focus:ring-2 focus:ring-[#D81B7E]"
-              required
+              value={form.location}
+              onChange={(e) => update("location", e.target.value)}
+              placeholder="City or region you serve"
+              className="w-full rounded-xl border border-black/10 px-4 py-3 text-sm text-[#190C24] placeholder-[#190C24]/40 transition focus:border-[#D81B7E] focus:outline-none focus:ring-2 focus:ring-[#D81B7E]/30"
             />
-          </div>
+          </label>
 
-          <div>
-            <label className="block text-sm text-[#190C24] mb-2">
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-medium text-[#190C24]">
               Description
-            </label>
+            </span>
             <textarea
-              name="description"
-              rows={3}
-              value={formData.description}
-              onChange={handleDescriptionChange}
-              className="w-full px-4 py-3 rounded-xl bg-white border border-black/10 placeholder-[#190C24]/60 focus:outline-none focus:ring-2 focus:ring-[#D81B7E]"
+              value={form.description}
+              onChange={(e) => update("description", e.target.value)}
+              rows={4}
               required
-            >
-            </textarea>
-          </div>
+              placeholder="Describe what makes your service special…"
+              className="w-full rounded-xl border border-black/10 px-4 py-3 text-sm text-[#190C24] placeholder-[#190C24]/40 transition focus:border-[#D81B7E] focus:outline-none focus:ring-2 focus:ring-[#D81B7E]/30"
+            />
+          </label>
 
-          {/* Service Images Section */}
           <div>
-            <label className="block text-sm text-[#190C24] mb-2">
-              Service Images
-            </label>
-            <p className="text-xs text-[#190C24]/60 mb-2">
-              Multiple images supported. Maximum 3 images recommended for free vendors.
+            <span className="mb-1.5 block text-sm font-medium text-[#190C24]">
+              Images
+            </span>
+            <p className="mb-3 text-xs text-[#190C24]/55">
+              Upload up to 5 JPG, PNG or WebP photos (12 MB each). They are
+              optimised for you, and the first image becomes the cover.
             </p>
 
-            {/* Image previews */}
-            {selectedImages.length > 0 && (
-              <div className="grid grid-cols-2 gap-2 mb-4">
-                {selectedImages.map((img, idx) => (
+            {images.length > 0 && (
+              <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {images.map((image, index) => (
                   <div
-                    key={idx}
-                    className="rounded-xl border border-black/10 bg-white/95 p-2 relative"
+                    key={index}
+                    className="group relative overflow-hidden rounded-xl border border-black/10"
                   >
                     <Image
-                      src={img}
-                      alt={`Service image ${idx + 1}`}
-                      width={200}
-                      height={150}
-                      className="w-full h-40 object-cover rounded-xl"
+                      src={image}
+                      alt={`Selected image ${index + 1}`}
+                      width={240}
+                      height={160}
+                      unoptimized
+                      className="h-28 w-full object-cover"
                     />
+                    {index === 0 && (
+                      <span className="absolute left-1.5 top-1.5 rounded-full bg-[#D81B7E]/90 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-white">
+                        Cover
+                      </span>
+                    )}
                     <button
                       type="button"
-                      className="absolute top-2 right-2 text-xs text-[#D81B7E] hover:underline"
-                      onClick={() => {
-                        setSelectedImages((prev) =>
-                          prev.filter((_, i) => i !== idx)
-                        );
-                      }}
+                      onClick={() =>
+                        setImages((prev) => prev.filter((_, i) => i !== index))
+                      }
+                      className="absolute right-1.5 top-1.5 rounded-full bg-black/60 px-2 py-1 text-[10px] font-semibold text-white opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100"
                     >
                       Remove
                     </button>
@@ -328,50 +266,49 @@ export default function VendorAddServicePage() {
               </div>
             )}
 
-            {/* File upload button */}
-            <div>
-              <input
-                type="file"
-                name="images"
-                onChange={handleImageSelect}
-                className="hidden"
-                accept="image/*"
-                multiple
-              />
-              <button
-                type="button"
-                className="w-full px-4 py-3 rounded-xl bg-[#D81B7E]/20 text-sm font-medium text-[#D81B7E] hover:bg-[#D81B7E]/30 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D81B7E]"
-              >
-                Upload Service Images
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={processingImages || images.length >= 5}
+              className="w-full rounded-xl border border-dashed border-black/15 bg-[#FDFBFC] px-4 py-6 text-sm font-medium text-[#190C24]/60 transition hover:border-[#D81B7E]/40 hover:text-[#D81B7E] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {processingImages
+                ? "Preparing photos…"
+                : images.length >= 5
+                  ? "5 photos selected"
+                  : "+ Add photos"}
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              multiple
+              onChange={handleImageSelect}
+              className="hidden"
+            />
           </div>
 
-          {/* Hidden vendor ID - in real app, this would come from the session */}
-          <input
-            type="hidden"
-            name="vendorId"
-            value=""
-            className="hidden"
-          />
-
-          {/* Hidden vendor name */}
-          <input
-            type="hidden"
-            name="vendorName"
-            value=""
-            className="hidden"
-          />
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full px-6 py-3 rounded-xl bg-[#D81B7E]/20 text-sm font-medium text-[#D81B7E] hover:bg-[#D81B7E]/30 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D81B7E] disabled:cursor-not-allowed"
-          >
-            {loading ? "Submitting..." : "Add Service"}
-          </button>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-black/5 pt-5">
+            <Link
+              href="/vendor/my-services"
+              className="text-sm font-medium text-[#190C24]/60 transition hover:text-[#D81B7E]"
+            >
+              ← Back to my services
+            </Link>
+            <button
+              type="submit"
+              disabled={loading || processingImages}
+              className="inline-flex items-center justify-center rounded-full bg-linear-to-r from-[#D81B7E] to-[#FA4796] px-6 py-2.5 text-sm font-semibold text-white shadow-sm shadow-[#D81B7E]/25 transition hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D81B7E] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {processingImages
+                ? "Preparing photos…"
+                : loading
+                  ? "Submitting…"
+                  : "Submit for approval"}
+            </button>
+          </div>
         </form>
       </div>
-    </div>
+    </AccountShell>
   );
 }

@@ -1,4 +1,6 @@
+import { headers } from "next/headers";
 import { MongoClient } from "mongodb";
+import { auth } from "@/lib/auth";
 
 let client: MongoClient | null = null;
 
@@ -13,35 +15,47 @@ function ensureClient(): MongoClient {
   return client;
 }
 
-interface User {
+interface AdminUser {
   id: string;
   name: string | null;
   email: string | null;
   role: "user" | "vendor" | "admin";
   image?: string | null;
-  createdAt: Date;
+  createdAt: string;
 }
 
 export async function GET() {
   try {
+    const session = await auth.api.getSession({ headers: await headers() });
+
+    if (!session || session.user.role !== "admin") {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
     const mongo = ensureClient();
     await mongo.connect();
     const db = mongo.db("mywedding");
 
     // Fetch all users from the auth users collection
-    const usersCollection = db.collection("users");
-    const users = await usersCollection
+    const users = await db
+      .collection("users")
       .find({})
       .sort({ createdAt: -1 })
       .toArray();
 
-    const formattedUsers: User[] = users.map((u) => ({
-      id: u._id.toString(),
+    const formattedUsers: AdminUser[] = users.map((u) => ({
+      id: String(u.id ?? u._id),
       name: u.name ?? null,
       email: u.email ?? "",
-      role: u.role ?? "user",
-      image: u.image ?? undefined,
-      createdAt: u.createdAt instanceof Date ? u.createdAt : new Date(u.createdAt),
+      role: (u.role as AdminUser["role"]) ?? "user",
+      image: u.image ?? null,
+      createdAt:
+        u.createdAt instanceof Date
+          ? u.createdAt.toISOString()
+          : new Date(String(u.createdAt ?? Date.now())).toISOString(),
     }));
 
     return new Response(JSON.stringify({ users: formattedUsers }), {

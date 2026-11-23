@@ -144,22 +144,24 @@ const LoginForm = ({ googleEnabled }: { googleEnabled: boolean }) => {
         {formError ? (
           <div
             role="alert"
-            className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-sm leading-relaxed text-red-700"
+            className="flex items-start gap-3 rounded-2xl border border-red-200/80 bg-red-50 px-4 py-3.5 text-sm leading-relaxed text-red-700"
           >
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={1.8}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="mt-0.5 h-4 w-4 shrink-0"
-            >
-              <circle cx="12" cy="12" r="9" />
-              <path d="M12 7.5v5" />
-              <path d="M12 16.5h.01" />
-            </svg>
+            <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600">
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-3.5 w-3.5"
+              >
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7.5v5" />
+                <path d="M12 16.5h.01" />
+              </svg>
+            </span>
             <span>{formError}</span>
           </div>
         ) : null}
@@ -218,25 +220,16 @@ const LoginForm = ({ googleEnabled }: { googleEnabled: boolean }) => {
             disabled={isBusy}
           />
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <label className="flex items-center gap-2.5 text-sm text-[#190C24]/65">
-              <input
-                type="checkbox"
-                checked={rememberMe}
-                onChange={(event) => setRememberMe(event.target.checked)}
-                disabled={isBusy}
-                className="h-4 w-4 rounded border-black/20 accent-[#D81B7E] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D81B7E]"
-              />
-              Remember me
-            </label>
-
-            <Link
-              href="/register"
-              className="text-xs font-medium text-[#190C24]/45 transition hover:text-[#D81B7E]"
-            >
-              Need an account?
-            </Link>
-          </div>
+          <label className="flex cursor-pointer items-center gap-2.5 text-sm text-[#190C24]/65">
+            <input
+              type="checkbox"
+              checked={rememberMe}
+              onChange={(event) => setRememberMe(event.target.checked)}
+              disabled={isBusy}
+              className="h-4 w-4 rounded border-black/20 accent-[#D81B7E] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D81B7E]"
+            />
+            Keep me signed in
+          </label>
 
           <button
             type="submit"
