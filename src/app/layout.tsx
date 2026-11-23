@@ -3,6 +3,7 @@ import { Manrope } from "next/font/google";
 import "./globals.css";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
+import ToastProvider from "@/components/ToastProvider";
 
 const manrope = Manrope({
   subsets: ["latin"],
@@ -10,8 +11,8 @@ const manrope = Manrope({
 });
 
 export const metadata: Metadata = {
-  title: "My Wedding - Plan Your Wedding, Your Way",
-  description: "Wedding Planning & Vendor Marketplace",
+  title: "WedPlan - Plan Your Perfect Wedding",
+  description: "Wedding Planning & Vendor Marketplace - Find trusted vendors for your special day",
 };
 
 export default function RootLayout({
@@ -20,6 +21,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={manrope.className}>
       <body className="min-h-screen flex flex-col antialiased">
+        <ToastProvider />
         <Header />
         {children}
         <Footer />
