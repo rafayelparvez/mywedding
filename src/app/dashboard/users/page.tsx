@@ -7,6 +7,7 @@ import AccountShell, { EmptyState, LoadingState } from "@/components/AccountShel
 import UserAvatar from "@/components/UserAvatar";
 import { formatDate } from "@/lib/format";
 import type { UserRole } from "@/lib/roles";
+import toast from "react-hot-toast";
 
 interface AdminUser {
   id: string;
@@ -15,6 +16,7 @@ interface AdminUser {
   role: UserRole;
   image?: string | null;
   createdAt: string;
+  isBlocked?: boolean;
 }
 
 const roleStyles: Record<UserRole, string> = {
@@ -31,6 +33,7 @@ export default function UsersPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [blockingUserId, setBlockingUserId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isPending && !session) {
@@ -47,9 +50,17 @@ export default function UsersPage() {
       setIsLoading(true);
       setError(null);
       try {
-        const res = await fetch("/api/admin/users", { cache: "no-store" });
+        const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+        const sessionToken = session?.session?.token;
+
+        const res = await fetch(`${API_BASE_URL}/api/admin/users`, {
+          headers: sessionToken ? {
+            'Authorization': `Bearer ${sessionToken}`
+          } : {},
+          credentials: 'include',
+        });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Failed to fetch users");
+        if (!res.ok) throw new Error(data.error?.message || "Failed to fetch users");
         if (!cancelled) setUsers((data.users ?? []) as AdminUser[]);
       } catch (err) {
         if (!cancelled) setError((err as Error).message || "Failed to load users");
@@ -74,6 +85,51 @@ export default function UsersPage() {
         .includes(term)
     );
   }, [users, query]);
+
+  async function toggleBlockUser(userId: string, currentlyBlocked: boolean) {
+    if (!session?.session?.token) return;
+
+    setBlockingUserId(userId);
+    try {
+      const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+      const action = currentlyBlocked ? 'unblock' : 'block';
+
+      const res = await fetch(`${API_BASE_URL}/api/admin/users/${userId}/${action}`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${session.session.token}`
+        },
+        credentials: 'include',
+      });
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        throw new Error(data.error?.message || `Failed to ${action} user`);
+      }
+
+      // Update local state
+      setUsers(prevUsers =>
+        prevUsers.map(user =>
+          user.id === userId ? { ...user, isBlocked: !currentlyBlocked } : user
+        )
+      );
+
+      // Show success toast (you can implement toast later)
+      const actionText = currentlyBlocked ? 'unblocked' : 'blocked';
+      toast.success(
+        currentlyBlocked
+          ? 'User unblocked successfully. They can now access the platform.'
+          : 'User blocked successfully. They can no longer access the platform.'
+      );
+    } catch (err) {
+      const message = (err as Error).message;
+      setError(message);
+      toast.error(message || 'Failed to update user status');
+    } finally {
+      setBlockingUserId(null);
+    }
+  }
 
   return (
     <AccountShell
@@ -119,7 +175,9 @@ export default function UsersPage() {
                   <th className="px-5 py-3 font-semibold">User</th>
                   <th className="px-5 py-3 font-semibold">Email</th>
                   <th className="px-5 py-3 font-semibold">Role</th>
+                  <th className="px-5 py-3 font-semibold">Status</th>
                   <th className="px-5 py-3 font-semibold">Joined</th>
+                  <th className="px-5 py-3 font-semibold">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/5">
@@ -152,8 +210,98 @@ export default function UsersPage() {
                         {user.role}
                       </span>
                     </td>
+                    <td className="px-5 py-3">
+                      {user.isBlocked ? (
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-red-50 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-red-700">
+                          <svg
+                            aria-hidden="true"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth={2}
+                            className="h-3 w-3"
+                          >
+                            <circle cx="12" cy="12" r="10" />
+                            <path d="m4.93 4.93 14.14 14.14" />
+                          </svg>
+                          Blocked
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-[#10B981]/10 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#0F9D76]">
+                          <svg
+                            aria-hidden="true"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth={2}
+                            className="h-3 w-3"
+                          >
+                            <path d="M20 6 9 17l-5-5" />
+                          </svg>
+                          Active
+                        </span>
+                      )}
+                    </td>
                     <td className="px-5 py-3 text-sm text-[#190C24]/60">
                       {formatDate(user.createdAt)}
+                    </td>
+                    <td className="px-5 py-3">
+                      {user.role !== 'admin' && (
+                        <button
+                          onClick={() => toggleBlockUser(user.id, user.isBlocked ?? false)}
+                          disabled={blockingUserId === user.id}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                            user.isBlocked
+                              ? 'border border-[#10B981]/30 bg-[#10B981]/10 text-[#0F9D76] hover:bg-[#10B981]/20'
+                              : 'border border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+                          } disabled:cursor-not-allowed disabled:opacity-50`}
+                        >
+                          {blockingUserId === user.id ? (
+                            <>
+                              <svg
+                                aria-hidden="true"
+                                className="h-3 w-3 animate-spin"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth={3}
+                              >
+                                <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
+                              </svg>
+                              Processing...
+                            </>
+                          ) : user.isBlocked ? (
+                            <>
+                              <svg
+                                aria-hidden="true"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth={2}
+                                className="h-3 w-3"
+                              >
+                                <path d="M20 6 9 17l-5-5" />
+                              </svg>
+                              Unblock
+                            </>
+                          ) : (
+                            <>
+                              <svg
+                                aria-hidden="true"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth={2}
+                                className="h-3 w-3"
+                              >
+                                <circle cx="12" cy="12" r="10" />
+                                <path d="m4.93 4.93 14.14 14.14" />
+                              </svg>
+                              Block
+                            </>
+                          )}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
