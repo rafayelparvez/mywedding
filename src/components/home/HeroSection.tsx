@@ -5,7 +5,6 @@
 "use client";
 
 import { motion } from "framer-motion";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useEffect } from "react";
 
@@ -19,11 +18,6 @@ const weddingImages = [
 export default function HeroSection() {
   const router = useRouter();
   const [currentImage, setCurrentImage] = useState(0);
-  const [isLoaded, setIsLoaded] = useState(false);
-
-  useEffect(() => {
-    setIsLoaded(true);
-  }, []);
 
   // Auto-rotate images every 8 seconds
   useEffect(() => {
@@ -57,7 +51,7 @@ export default function HeroSection() {
       <div className="relative z-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-24 text-center">
         <motion.div
           initial={{ opacity: 0 }}
-          animate={isLoaded ? { opacity: 1 } : { opacity: 0 }}
+          animate={{ opacity: 1 }}
           transition={{ staggerChildren: 0.2, delayChildren: 0.3 }}
           className="max-w-4xl mx-auto"
         >

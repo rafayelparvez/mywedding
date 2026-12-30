@@ -2,36 +2,30 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useSession } from "@/lib/auth-client";
-import AccountShell, { EmptyState, LoadingState } from "@/components/AccountShell";
-import { formatDate, statusLabel, statusStyles } from "@/lib/format";
+import {
+  api,
+  getApiErrorMessage,
+  type AdminDashboard,
+  type CustomerDashboard,
+  type RawBooking,
+  type VendorDashboard,
+} from "@/lib/api-client";
+import DashboardShell from "@/components/DashboardShell";
+import { EmptyState, LoadingState } from "@/components/AccountShell";
+import {
+  formatCurrencyAmount,
+  formatDate,
+  normalizeBooking,
+  normalizeService,
+  serviceMapFrom,
+  statusLabel,
+  statusStyles,
+  type BookingView,
+} from "@/lib/format";
 import type { UserRole } from "@/lib/roles";
-
-interface AdminStats {
-  totalUsers: number;
-  totalVendors: number;
-  totalCustomers: number;
-  totalServices: number;
-  pendingServices: number;
-  totalTransactions: number;
-}
-
-interface BookingRow {
-  id: string;
-  serviceTitle: string;
-  vendorName?: string;
-  eventDate?: string;
-  status: "pending" | "accepted" | "rejected";
-  createdAt: string;
-}
-
-interface VendorServiceRow {
-  id: string;
-  title: string;
-  approved: boolean;
-  active: boolean;
-}
 
 function StatCard({
   label,
@@ -55,18 +49,18 @@ function StatCard({
   );
 }
 
+function ErrorBanner({ message }: { message: string }) {
+  return (
+    <div className="mb-6 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-800">
+      {message}
+    </div>
+  );
+}
+
 export default function DashboardPage() {
   const { data: session, isPending } = useSession();
   const router = useRouter();
-
   const role = session?.user.role as UserRole | undefined;
-
-  const [adminStats, setAdminStats] = useState<AdminStats | null>(null);
-  const [bookings, setBookings] = useState<BookingRow[]>([]);
-  const [vendorServices, setVendorServices] = useState<VendorServiceRow[]>([]);
-  const [vendorPending, setVendorPending] = useState<number>(0);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isPending && !session) {
@@ -74,180 +68,317 @@ export default function DashboardPage() {
     }
   }, [isPending, session, router]);
 
-  useEffect(() => {
-    if (isPending || !session) return;
+  const adminQuery = useQuery({
+    queryKey: ["dashboard", "admin"],
+    enabled: Boolean(session && role === "admin"),
+    queryFn: () => api.dashboards.admin(),
+  });
 
-    let cancelled = false;
+  const vendorQuery = useQuery({
+    queryKey: ["dashboard", "vendor"],
+    enabled: Boolean(session && role === "vendor"),
+    queryFn: async (): Promise<{
+      dashboard: VendorDashboard;
+      bookings: BookingView[];
+    }> => {
+      const [dashboard, servicesResult] = await Promise.all([
+        api.dashboards.vendor(),
+        api.vendor.services.list(),
+      ]);
+      const serviceMap = serviceMapFrom(servicesResult.services.map(normalizeService));
+      return {
+        dashboard,
+        bookings: dashboard.recentBookings.map((booking) =>
+          normalizeBooking(booking, serviceMap.get(String(booking.serviceId ?? "")) ?? null)
+        ),
+      };
+    },
+  });
 
-    async function load() {
-      setIsLoading(true);
-      setError(null);
+  const customerQuery = useQuery({
+    queryKey: ["dashboard", "customer"],
+    enabled: Boolean(session && role !== "admin" && role !== "vendor"),
+    queryFn: async (): Promise<{
+      dashboard: CustomerDashboard;
+      bookings: BookingView[];
+    }> => {
+      const [dashboard, servicesResult] = await Promise.all([
+        api.dashboards.customer(),
+        api.services.list({ limit: 100 }).catch(() => ({ services: [], total: 0 })),
+      ]);
+      const serviceMap = serviceMapFrom(servicesResult.services.map(normalizeService));
+      return {
+        dashboard,
+        bookings: dashboard.recentBookings.map((booking) =>
+          normalizeBooking(booking, serviceMap.get(String(booking.serviceId ?? "")) ?? null)
+        ),
+      };
+    },
+  });
 
-      try {
-        if (role === "admin") {
-          const res = await fetch("/api/admin/stats", { cache: "no-store" });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || "Failed to load stats");
-          if (!cancelled) setAdminStats(data.stats as AdminStats);
-        } else if (role === "vendor") {
-          const [servicesRes, requestsRes] = await Promise.all([
-            fetch("/api/vendor/services", { cache: "no-store" }),
-            fetch("/api/vendor/booking-requests", { cache: "no-store" }),
-          ]);
-          const servicesData = await servicesRes.json();
-          const requestsData = await requestsRes.json();
-
-          if (!servicesRes.ok) {
-            throw new Error(servicesData.error || "Failed to load services");
-          }
-          if (!requestsRes.ok) {
-            throw new Error(requestsData.error || "Failed to load booking requests");
-          }
-
-          if (!cancelled) {
-            setVendorServices((servicesData.services ?? []) as VendorServiceRow[]);
-            setVendorPending((requestsData.bookings ?? []).length);
-          }
-        } else {
-          const res = await fetch("/api/dashboard/bookings", { cache: "no-store" });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || "Failed to load bookings");
-          if (!cancelled) setBookings((data.bookings ?? []) as BookingRow[]);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError((err as Error).message || "Something went wrong");
-        }
-      } finally {
-        if (!cancelled) setIsLoading(false);
-      }
-    }
-
-    load();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isPending, session, role]);
-
-  if (isPending || (isLoading && !adminStats && bookings.length === 0 && vendorServices.length === 0)) {
+  if (isPending || !session) {
     return (
-      <AccountShell title="Dashboard" description="Loading your workspace…">
+      <DashboardShell title="Dashboard" description="Loading your workspace…">
         <LoadingState label="Loading your dashboard…" />
-      </AccountShell>
+      </DashboardShell>
     );
   }
 
+  /* ------------------------------- Admin -------------------------------- */
+  if (role === "admin") {
+    const dashboard: AdminDashboard | undefined = adminQuery.data;
+    const stats = dashboard?.stats;
+    const recentServices = dashboard?.recent.services.map(normalizeService) ?? [];
+    const serviceMap = serviceMapFrom(recentServices);
+    const recentUsers = new Map(
+      (dashboard?.recent.users ?? []).map((user) => [
+        String(user.id ?? user._id ?? ""),
+        user,
+      ])
+    );
+
+    return (
+      <DashboardShell
+        title="Platform overview"
+        description="Track users, services, bookings and payments across MyWedding."
+      >
+        {adminQuery.error && (
+          <ErrorBanner message={getApiErrorMessage(adminQuery.error, "Failed to load dashboard")} />
+        )}
+        {adminQuery.isPending ? (
+          <LoadingState label="Loading platform statistics…" />
+        ) : stats ? (
+          <>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <StatCard label="Total users" value={stats.totalUsers} hint={`${stats.blockedUsers} blocked`} />
+              <StatCard label="Vendors" value={stats.totalVendors} accent="text-[#D81B7E]" />
+              <StatCard label="Customers" value={stats.totalCustomers} accent="text-[#10B981]" />
+              <StatCard
+                label="Active services"
+                value={stats.activeServices}
+                accent="text-[#10B981]"
+                hint={`${stats.pendingServiceApprovals} awaiting approval`}
+              />
+              <StatCard label="Total services" value={stats.totalServices} />
+              <StatCard label="Total bookings" value={stats.totalBookings} />
+              <StatCard label="Pending bookings" value={stats.pendingBookings} accent="text-[#FA4796]" />
+              <StatCard
+                label="Succeeded transactions"
+                value={stats.totalTransactions}
+                accent="text-[#D81B7E]"
+                hint={`${stats.transactionStats.succeeded} succeeded · ${formatCurrencyAmount(
+                  stats.succeededTransactionAmount,
+                  stats.currency
+                )} revenue`}
+              />
+            </div>
+
+            <div className="mt-8 grid gap-6 lg:grid-cols-2">
+              <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="text-base font-semibold text-[#190C24]">Recent bookings</h2>
+                  <Link
+                    href="/dashboard/bookings"
+                    className="text-xs font-semibold uppercase tracking-[0.1em] text-[#D81B7E] hover:underline"
+                  >
+                    View all
+                  </Link>
+                </div>
+                {dashboard!.recent.bookings.length === 0 ? (
+                  <p className="text-sm text-[#190C24]/55">No bookings yet.</p>
+                ) : (
+                  <ul className="divide-y divide-black/5">
+                    {dashboard!.recent.bookings.map((booking: RawBooking, index) => {
+                      const view = normalizeBooking(
+                        booking,
+                        serviceMap.get(String(booking.serviceId ?? "")) ?? null,
+                        recentUsers.get(String(booking.customerId ?? ""))
+                      );
+                      return (
+                        <li
+                          key={view.id || `booking-${index}`}
+                          className="flex items-center justify-between gap-3 py-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium text-[#190C24]">
+                              {view.serviceTitle || "Service"}
+                            </p>
+                            <p className="text-xs text-[#190C24]/50">
+                              {view.userName || "Customer"} · {formatDate(view.createdAt)}
+                            </p>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] ${statusStyles(
+                              view.status
+                            )}`}
+                          >
+                            {statusLabel(view.status)}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
+
+              <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="text-base font-semibold text-[#190C24]">Manage</h2>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {[
+                    { href: "/dashboard/users", label: "Users", copy: "Roles and account status" },
+                    { href: "/dashboard/services", label: "Services", copy: "Approve or publish listings" },
+                    { href: "/dashboard/bookings", label: "Bookings", copy: "Recent platform bookings" },
+                    { href: "/dashboard/transactions", label: "Transactions", copy: "Subscription payments" },
+                  ].map((item) => (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      className="group rounded-xl border border-black/10 p-4 transition hover:border-[#D81B7E]/30 hover:shadow-sm"
+                    >
+                      <p className="text-sm font-semibold text-[#190C24] group-hover:text-[#D81B7E]">
+                        {item.label}
+                      </p>
+                      <p className="mt-1 text-xs text-[#190C24]/55">{item.copy}</p>
+                    </Link>
+                  ))}
+                </div>
+              </section>
+            </div>
+          </>
+        ) : null}
+      </DashboardShell>
+    );
+  }
+
+  /* ------------------------------- Vendor ------------------------------- */
+  if (role === "vendor") {
+    const data = vendorQuery.data;
+    const stats = data?.dashboard.stats;
+    const subscription = data?.dashboard.subscription;
+
+    return (
+      <DashboardShell
+        title="Vendor overview"
+        description="Monitor your listings, booking requests and subscription at a glance."
+      >
+        {vendorQuery.error && (
+          <ErrorBanner message={getApiErrorMessage(vendorQuery.error, "Failed to load dashboard")} />
+        )}
+        {vendorQuery.isPending ? (
+          <LoadingState label="Loading your dashboard…" />
+        ) : stats ? (
+          <>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <StatCard label="Total services" value={stats.totalServices} />
+              <StatCard label="Live services" value={stats.activeServices} accent="text-[#10B981]" />
+              <StatCard
+                label="Awaiting approval"
+                value={stats.pendingApprovalServices}
+                accent="text-[#FA4796]"
+              />
+              <StatCard label="Pending requests" value={stats.pendingBookings} accent="text-[#D81B7E]" />
+              <StatCard label="Accepted" value={stats.acceptedBookings} accent="text-[#10B981]" />
+              <StatCard label="Rejected" value={stats.rejectedBookings} />
+              <StatCard label="Cancelled" value={stats.cancelledBookings} />
+              <StatCard
+                label="Current plan"
+                value={subscription?.premium ? subscription.plan : "Free"}
+                accent="text-[#D81B7E]"
+                hint={
+                  subscription?.premium
+                    ? `Renews ${formatDate(subscription.renewsAt ?? subscription.expiresAt)}`
+                    : "Free plan: up to 3 active services"
+                }
+              />
+            </div>
+
+            <div className="mt-8 grid gap-4 sm:grid-cols-3">
+              {[
+                { href: "/vendor/add-service", label: "Add a service", copy: "Publish a new listing" },
+                { href: "/vendor/my-services", label: "My services", copy: "Manage your listings" },
+                { href: "/vendor/booking-requests", label: "Booking requests", copy: "Accept or decline" },
+                { href: "/vendor/subscription", label: "Subscription", copy: "Plans and billing" },
+              ].map((item) => (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className="group rounded-2xl border border-black/10 bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:border-[#D81B7E]/30 hover:shadow-md"
+                >
+                  <p className="text-sm font-semibold text-[#190C24] group-hover:text-[#D81B7E]">
+                    {item.label}
+                  </p>
+                  <p className="mt-1 text-xs text-[#190C24]/55">{item.copy}</p>
+                </Link>
+              ))}
+            </div>
+
+            {data?.bookings.length ? (
+              <section className="mt-8 rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="text-base font-semibold text-[#190C24]">Recent booking requests</h2>
+                  <Link
+                    href="/vendor/booking-requests"
+                    className="text-xs font-semibold uppercase tracking-[0.1em] text-[#D81B7E] hover:underline"
+                  >
+                    View all
+                  </Link>
+                </div>
+                <ul className="divide-y divide-black/5">
+                  {data.bookings.map((booking) => (
+                    <li key={booking.id} className="flex items-center justify-between gap-3 py-3">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-[#190C24]">
+                          {booking.serviceTitle || "Service"}
+                        </p>
+                        <p className="text-xs text-[#190C24]/50">
+                          {booking.userName || "Customer"} ·{" "}
+                          {booking.eventDate ? formatDate(booking.eventDate) : "No date"} ·{" "}
+                          {formatDate(booking.createdAt)}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] ${statusStyles(
+                          booking.status
+                        )}`}
+                      >
+                        {statusLabel(booking.status)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+          </>
+        ) : null}
+      </DashboardShell>
+    );
+  }
+
+  /* ------------------------------ Customer ------------------------------ */
+  const data = customerQuery.data;
+  const stats = data?.dashboard.stats;
+  const bookings = data?.bookings ?? [];
+
   return (
-    <AccountShell
-      title={
-        role === "admin"
-          ? "Platform overview"
-          : role === "vendor"
-            ? "Vendor overview"
-            : "Your wedding overview"
-      }
-      description={
-        role === "admin"
-          ? "Track users, services and booking activity across MyWedding."
-          : role === "vendor"
-            ? "Monitor your listings and booking requests at a glance."
-            : "Follow your booking requests and keep planning your big day."
-      }
+    <DashboardShell
+      title="Your wedding overview"
+      description="Follow your booking requests and keep planning your big day."
     >
-      {error && (
-        <div className="mb-6 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-800">
-          {error}
-        </div>
+      {customerQuery.error && (
+        <ErrorBanner message={getApiErrorMessage(customerQuery.error, "Failed to load dashboard")} />
       )}
-
-      {/* Admin ------------------------------------------------------------- */}
-      {role === "admin" && adminStats && (
+      {customerQuery.isPending ? (
+        <LoadingState label="Loading your dashboard…" />
+      ) : stats ? (
         <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <StatCard label="Total registered users" value={adminStats.totalUsers} />
-            <StatCard label="Vendors" value={adminStats.totalVendors} accent="text-[#D81B7E]" />
-            <StatCard label="Customers" value={adminStats.totalCustomers} accent="text-[#10B981]" />
-            <StatCard label="Approved services" value={adminStats.totalServices} accent="text-[#10B981]" />
-            <StatCard label="Pending bookings" value={adminStats.pendingServices} accent="text-[#FA4796]" />
-            <StatCard label="Total bookings" value={adminStats.totalTransactions} />
-          </div>
-
-          <div className="mt-8 grid gap-4 sm:grid-cols-3">
-            {[
-              { href: "/dashboard/users", label: "Manage users", copy: "Review roles and accounts" },
-              { href: "/dashboard/services", label: "Manage services", copy: "Approve vendor listings" },
-              { href: "/dashboard/transactions", label: "Transactions", copy: "Inspect every booking" },
-            ].map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                className="group rounded-2xl border border-black/10 bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:border-[#D81B7E]/30 hover:shadow-md"
-              >
-                <p className="text-sm font-semibold text-[#190C24] group-hover:text-[#D81B7E]">
-                  {item.label}
-                </p>
-                <p className="mt-1 text-xs text-[#190C24]/55">{item.copy}</p>
-              </Link>
-            ))}
-          </div>
-        </>
-      )}
-
-      {/* Vendor ------------------------------------------------------------ */}
-      {role === "vendor" && (
-        <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <StatCard label="Total services" value={vendorServices.length} />
-            <StatCard
-              label="Live services"
-              value={vendorServices.filter((s) => s.approved && s.active).length}
-              accent="text-[#10B981]"
-            />
-            <StatCard
-              label="Awaiting approval"
-              value={vendorServices.filter((s) => !s.approved).length}
-              accent="text-[#FA4796]"
-            />
-            <StatCard label="Pending requests" value={vendorPending} accent="text-[#D81B7E]" />
-          </div>
-
-          <div className="mt-8 grid gap-4 sm:grid-cols-3">
-            {[
-              { href: "/vendor/add-service", label: "Add a service", copy: "Publish a new listing" },
-              { href: "/vendor/my-services", label: "My services", copy: "Manage your listings" },
-              { href: "/vendor/booking-requests", label: "Booking requests", copy: "Accept or decline" },
-            ].map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                className="group rounded-2xl border border-black/10 bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:border-[#D81B7E]/30 hover:shadow-md"
-              >
-                <p className="text-sm font-semibold text-[#190C24] group-hover:text-[#D81B7E]">
-                  {item.label}
-                </p>
-                <p className="mt-1 text-xs text-[#190C24]/55">{item.copy}</p>
-              </Link>
-            ))}
-          </div>
-        </>
-      )}
-
-      {/* Customer ---------------------------------------------------------- */}
-      {role !== "admin" && role !== "vendor" && (
-        <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <StatCard label="Total bookings" value={bookings.length} />
-            <StatCard
-              label="Pending"
-              value={bookings.filter((b) => b.status === "pending").length}
-              accent="text-[#FA4796]"
-            />
-            <StatCard
-              label="Accepted"
-              value={bookings.filter((b) => b.status === "accepted").length}
-              accent="text-[#10B981]"
-            />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            <StatCard label="Total bookings" value={stats.totalBookings} />
+            <StatCard label="Pending" value={stats.pendingBookings} accent="text-[#FA4796]" />
+            <StatCard label="Accepted" value={stats.acceptedBookings} accent="text-[#10B981]" />
+            <StatCard label="Rejected" value={stats.rejectedBookings} />
+            <StatCard label="Cancelled" value={stats.cancelledBookings} />
           </div>
 
           <h2 className="mt-9 text-lg font-semibold text-[#190C24]">Recent requests</h2>
@@ -269,7 +400,7 @@ export default function DashboardPage() {
             </div>
           ) : (
             <ul className="mt-4 divide-y divide-black/5 overflow-hidden rounded-2xl border border-black/10 bg-white shadow-sm">
-              {bookings.slice(0, 5).map((booking) => (
+              {bookings.map((booking) => (
                 <li
                   key={booking.id}
                   className="flex flex-wrap items-center justify-between gap-3 px-5 py-4"
@@ -281,7 +412,7 @@ export default function DashboardPage() {
                     <p className="mt-0.5 text-xs text-[#190C24]/55">
                       {booking.vendorName ? `${booking.vendorName} · ` : ""}
                       Requested {formatDate(booking.createdAt)}
-                      {booking.eventDate ? ` · Event ${booking.eventDate}` : ""}
+                      {booking.eventDate ? ` · Event ${formatDate(booking.eventDate)}` : ""}
                     </p>
                   </div>
                   <span
@@ -311,7 +442,7 @@ export default function DashboardPage() {
             </Link>
           </div>
         </>
-      )}
-    </AccountShell>
+      ) : null}
+    </DashboardShell>
   );
 }

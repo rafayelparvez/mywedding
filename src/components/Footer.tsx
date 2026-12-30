@@ -78,21 +78,24 @@ const Footer = () => {
           <div className="col-span-2 lg:col-span-4">
             <Link
               href="/"
-              aria-label="MyWedding — Plan your wedding, your way"
+              aria-label="WedPlan — Plan your perfect wedding"
               className="inline-flex max-w-full items-center rounded-md transition-opacity duration-300 hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#FA4796]"
             >
-              <Image
-                src="/images/MyWedding-Logo-dark.png"
-                alt="MyWedding — Plan your wedding, your way"
-                width={2172}
-                height={724}
-                className="h-10 w-auto max-w-full sm:h-12 lg:h-14"
-              />
+              <div className="flex items-center gap-2">
+                <Image
+                  src="/images/MyWedding-Logo-dark.png"
+                  alt="MyWedding — Plan your wedding, your way"
+                  width={2048}
+                  height={768}
+                  priority
+                  className="h-9 w-auto sm:h-11 lg:h-14"
+                />
+              </div>
             </Link>
 
             <p className="mt-5 max-w-sm text-pretty text-sm leading-relaxed text-white/65 sm:text-[15px]">
-              Everything you need to plan a beautiful wedding — trusted vendors,
-              stunning venues, and inspiration for every step of your journey.
+              Your complete wedding planning platform — find trusted vendors,
+              book services, and create unforgettable memories all in one place.
             </p>
 
             <ul className="mt-6 flex items-center gap-3">

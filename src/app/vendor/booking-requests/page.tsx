@@ -2,33 +2,33 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { useSession } from "@/lib/auth-client";
+import { api, getApiErrorMessage } from "@/lib/api-client";
 import AccountShell, { EmptyState, LoadingState } from "@/components/AccountShell";
-import { formatDate } from "@/lib/format";
+import ConfirmDialog from "@/components/ConfirmDialog";
 import UserAvatar from "@/components/UserAvatar";
-
-interface BookingRequest {
-  id: string;
-  serviceTitle: string;
-  vendorName?: string;
-  eventDate?: string;
-  eventLocation?: string;
-  message?: string;
-  userName?: string;
-  userImage?: string;
-  status: "pending" | "accepted" | "rejected";
-  createdAt: string;
-}
+import {
+  formatDate,
+  normalizeBooking,
+  normalizeService,
+  serviceMapFrom,
+  type BookingView,
+} from "@/lib/format";
+import type { UserRole } from "@/lib/roles";
 
 export default function VendorBookingRequestsPage() {
   const { data: session, isPending } = useSession();
   const router = useRouter();
-
-  const [requests, setRequests] = useState<BookingRequest[]>([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
+  const role = session?.user.role as UserRole | undefined;
   const [error, setError] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionTarget, setActionTarget] = useState<{
+    booking: BookingView;
+    action: "accept" | "reject";
+  } | null>(null);
 
   useEffect(() => {
     if (!isPending && !session) {
@@ -36,59 +36,64 @@ export default function VendorBookingRequestsPage() {
     }
   }, [isPending, session, router]);
 
-  useEffect(() => {
-    if (isPending || !session) return;
+  const requestsQuery = useQuery({
+    queryKey: ["vendor", "bookings", "pending"],
+    enabled: Boolean(session && role === "vendor"),
+    queryFn: async (): Promise<BookingView[]> => {
+      const [bookingsResult, servicesResult] = await Promise.all([
+        api.vendor.bookings.list("pending"),
+        api.vendor.services.list(),
+      ]);
+      const serviceMap = serviceMapFrom(servicesResult.services.map(normalizeService));
+      return bookingsResult.bookings
+        .map((booking) =>
+          normalizeBooking(booking, serviceMap.get(String(booking.serviceId ?? "")) ?? null)
+        )
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    },
+  });
 
-    let cancelled = false;
-
-    async function fetchRequests() {
-      setLoading(true);
+  const actionMutation = useMutation({
+    mutationFn: ({ id, action }: { id: string; action: "accept" | "reject" }) =>
+      action === "accept"
+        ? api.vendor.bookings.accept(id)
+        : api.vendor.bookings.reject(id),
+    onSuccess: async (_result, variables) => {
       setError(null);
-      try {
-        const res = await fetch("/api/vendor/booking-requests", { cache: "no-store" });
-        const result = await res.json();
-        if (!res.ok) throw new Error(result.error || "Failed to fetch booking requests");
-        if (!cancelled) setRequests((result.bookings ?? []) as BookingRequest[]);
-      } catch (err) {
-        if (!cancelled) {
-          setError((err as Error).message || "Failed to fetch booking requests");
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-
-    fetchRequests();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isPending, session]);
-
-  async function handleAction(bookingId: string, action: "accept" | "reject") {
-    if (busyId) return;
-    const question =
-      action === "accept" ? "Accept this booking request?" : "Reject this booking request?";
-    if (!window.confirm(question)) return;
-
-    setBusyId(bookingId);
-    setError(null);
-
-    try {
-      const res = await fetch(
-        `/api/vendor/booking-requests?action=${action}&bookingId=${encodeURIComponent(
-          bookingId
-        )}`,
-        { method: "POST" }
+      setActionTarget(null);
+      toast.success(
+        variables.action === "accept" ? "Booking request accepted." : "Booking request declined."
       );
-      const result = await res.json();
-      if (!res.ok) throw new Error(result.error || `Failed to ${action} booking`);
-      setRequests((prev) => prev.filter((request) => request.id !== bookingId));
-    } catch (err) {
-      setError((err as Error).message || `Failed to ${action} booking`);
-    } finally {
-      setBusyId(null);
-    }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["vendor", "bookings"] }),
+        queryClient.invalidateQueries({ queryKey: ["bookings"] }),
+        queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
+      ]);
+    },
+    onError: (err) => {
+      const message = getApiErrorMessage(err, "Failed to update booking request");
+      setError(message);
+      toast.error(message);
+    },
+  });
+
+  const requests = useMemo(() => requestsQuery.data ?? [], [requestsQuery.data]);
+  const displayError =
+    error ||
+    (requestsQuery.error
+      ? getApiErrorMessage(requestsQuery.error, "Failed to fetch booking requests")
+      : null);
+  const busyId = actionMutation.isPending ? actionMutation.variables?.id : null;
+
+  if (!isPending && session && role !== "vendor") {
+    return (
+      <AccountShell title="Booking requests" description="Vendor access required.">
+        <EmptyState
+          title="Vendor access required"
+          description="Sign in with a vendor account to manage booking requests."
+        />
+      </AccountShell>
+    );
   }
 
   return (
@@ -96,13 +101,13 @@ export default function VendorBookingRequestsPage() {
       title="Booking requests"
       description="Review customer requests and confirm the ones you can take on."
     >
-      {error && (
+      {displayError && (
         <div className="mb-6 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-800">
-          {error}
+          {displayError}
         </div>
       )}
 
-      {loading ? (
+      {isPending || (session && requestsQuery.isPending) ? (
         <LoadingState label="Loading booking requests…" />
       ) : requests.length === 0 ? (
         <EmptyState
@@ -163,7 +168,7 @@ export default function VendorBookingRequestsPage() {
                     Event date
                   </p>
                   <p className="mt-0.5 text-sm text-[#190C24]">
-                    {request.eventDate || "Not specified"}
+                    {request.eventDate ? formatDate(request.eventDate) : "Not specified"}
                   </p>
                 </div>
                 <div>
@@ -187,7 +192,7 @@ export default function VendorBookingRequestsPage() {
               <div className="flex flex-col gap-3 border-t border-black/5 px-5 py-4 sm:flex-row">
                 <button
                   type="button"
-                  onClick={() => handleAction(request.id, "accept")}
+                  onClick={() => setActionTarget({ booking: request, action: "accept" })}
                   disabled={busyId === request.id}
                   className="flex-1 rounded-xl bg-[#10B981]/12 px-4 py-2.5 text-sm font-semibold text-[#0F9D76] transition hover:bg-[#10B981]/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#10B981] disabled:cursor-not-allowed disabled:opacity-60"
                 >
@@ -195,7 +200,7 @@ export default function VendorBookingRequestsPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleAction(request.id, "reject")}
+                  onClick={() => setActionTarget({ booking: request, action: "reject" })}
                   disabled={busyId === request.id}
                   className="flex-1 rounded-xl border border-[#D81B7E]/30 px-4 py-2.5 text-sm font-medium text-[#D81B7E] transition hover:bg-[#D81B7E]/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D81B7E] disabled:cursor-not-allowed disabled:opacity-60"
                 >
@@ -206,6 +211,34 @@ export default function VendorBookingRequestsPage() {
           ))}
         </div>
       )}
+
+      <ConfirmDialog
+        open={actionTarget !== null}
+        title={
+          actionTarget?.action === "accept"
+            ? "Accept this booking request?"
+            : "Decline this booking request?"
+        }
+        description={
+          actionTarget
+            ? actionTarget.action === "accept"
+              ? "The customer will see this request as accepted and you can coordinate the details directly."
+              : "The customer will see this request as rejected. They can send a new request later."
+            : undefined
+        }
+        confirmLabel={actionTarget?.action === "accept" ? "Accept request" : "Decline request"}
+        variant={actionTarget?.action === "reject" ? "danger" : "default"}
+        loading={actionMutation.isPending}
+        onCancel={() => setActionTarget(null)}
+        onConfirm={() => {
+          if (actionTarget) {
+            actionMutation.mutate({
+              id: actionTarget.booking.id,
+              action: actionTarget.action,
+            });
+          }
+        }}
+      />
     </AccountShell>
   );
 }

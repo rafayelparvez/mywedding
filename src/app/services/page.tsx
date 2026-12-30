@@ -2,7 +2,9 @@
 
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
-import type { Service } from "@/lib/services";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { api, getApiErrorMessage } from "@/lib/api-client";
+import { normalizeService } from "@/lib/format";
 import { ServicesGrid } from "@/components/ServicesGrid";
 import ServicesEmptyState from "@/components/ServicesEmptyState";
 
@@ -57,66 +59,35 @@ function ServicesContent() {
   const [filters, setFilters] = useState<Filters>(() =>
     readFiltersFromUrl(searchParams)
   );
-  const [services, setServices] = useState<Service[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
+  const [debouncedSearch, setDebouncedSearch] = useState(filters.search);
 
-  // Fetch whenever the filters change. Search is debounced; category/sort
-  // apply immediately. Abort in-flight requests so stale results cannot win.
   useEffect(() => {
-    const controller = new AbortController();
-    const delay = filters.search ? 300 : 0;
+    const timer = window.setTimeout(() => setDebouncedSearch(filters.search), 300);
+    return () => window.clearTimeout(timer);
+  }, [filters.search]);
 
-    const timer = window.setTimeout(async () => {
-      setLoading(true);
-      setError(null);
+  const query = useQuery({
+    queryKey: ["services", "public", debouncedSearch, filters.category, filters.sort],
+    placeholderData: keepPreviousData,
+    queryFn: async () => {
+      const result = await api.services.list({
+        search: debouncedSearch || undefined,
+        category: filters.category !== "all" ? filters.category : undefined,
+        sortBy: filters.sort === "newest" ? "createdAt" : "price",
+        sortOrder:
+          filters.sort === "price-high"
+            ? "desc"
+            : filters.sort === "price-low"
+              ? "asc"
+              : "desc",
+        limit: 50,
+        offset: 0,
+      });
+      return result.services.map(normalizeService);
+    },
+  });
 
-      try {
-        const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-        const params = new URLSearchParams();
-
-        if (filters.search) params.set('search', filters.search);
-        if (filters.category !== 'all') params.set('category', filters.category);
-
-        // Map frontend sort to backend sortBy + sortOrder
-        const sortMapping = {
-          'newest': { sortBy: 'createdAt', sortOrder: 'desc' },
-          'price-low': { sortBy: 'price', sortOrder: 'asc' },
-          'price-high': { sortBy: 'price', sortOrder: 'desc' },
-        };
-        const sortConfig = sortMapping[filters.sort as keyof typeof sortMapping];
-        params.set('sortBy', sortConfig.sortBy);
-        params.set('sortOrder', sortConfig.sortOrder);
-        params.set('limit', '50');
-
-        const res = await fetch(`${API_BASE_URL}/api/services?${params.toString()}`, {
-          signal: controller.signal,
-          credentials: 'include',
-        });
-        const data = await res.json();
-
-        if (!res.ok) {
-          throw new Error(data.error?.message || "Failed to load services");
-        }
-
-        setServices((data.services ?? []) as Service[]);
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        setServices([]);
-        setError(
-          err instanceof Error ? err.message : "Failed to load services"
-        );
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    }, delay);
-
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [filters, reloadKey]);
+  const services = query.data ?? [];
 
   // Keep the URL shareable without adding a history entry per keystroke.
   useEffect(() => {
@@ -125,8 +96,12 @@ function ServicesContent() {
     if (filters.category !== "all") params.set("category", filters.category);
     if (filters.sort !== "newest") params.set("sort", filters.sort);
 
-    const query = params.toString();
-    window.history.replaceState(null, "", query ? `${pathname}?${query}` : pathname);
+    const queryString = params.toString();
+    window.history.replaceState(
+      null,
+      "",
+      queryString ? `${pathname}?${queryString}` : pathname
+    );
   }, [pathname, filters]);
 
   const hasFilters = useMemo(
@@ -203,7 +178,7 @@ function ServicesContent() {
               <input
                 id="service-search"
                 type="search"
-                placeholder="Search by service name, category, or vendor…"
+                placeholder="Search by service name, category, or location…"
                 value={filters.search}
                 onChange={(event) =>
                   setFilters((current) => ({
@@ -312,9 +287,9 @@ function ServicesContent() {
 
         <ServicesGrid
           services={services}
-          error={error}
-          loading={loading}
-          onRetry={() => setReloadKey((key) => key + 1)}
+          error={query.error ? getApiErrorMessage(query.error, "Failed to load services") : null}
+          loading={query.isPending}
+          onRetry={() => query.refetch()}
           emptyState={
             <ServicesEmptyState hasFilters={hasFilters} onClear={clearFilters} />
           }

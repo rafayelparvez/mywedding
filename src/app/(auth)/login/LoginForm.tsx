@@ -13,6 +13,7 @@ import {
   SpinnerIcon,
 } from "@/components/auth/icons";
 import { signIn, useSession } from "@/lib/auth-client";
+import { clearAuthToken } from "@/lib/api-client";
 
 type FieldErrors = Partial<Record<"email" | "password", string>>;
 
@@ -76,6 +77,7 @@ const LoginForm = ({ googleEnabled }: { googleEnabled: boolean }) => {
     setIsSubmitting(true);
 
     try {
+      clearAuthToken();
       const { error } = await signIn.email({
         email: email.trim().toLowerCase(),
         password,

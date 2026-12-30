@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { signOut } from "@/lib/auth-client";
+import { clearAuthToken } from "@/lib/api-client";
 import { SpinnerIcon } from "@/components/auth/icons";
 
 /**
@@ -28,6 +29,7 @@ export default function SignOutButton({
     if (isSigningOut) return;
     setIsSigningOut(true);
 
+    clearAuthToken();
     try {
       const result = await signOut();
       if (result?.error) {

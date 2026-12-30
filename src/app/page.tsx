@@ -1,63 +1,26 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Service } from "@/lib/services";
+import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
+import { api, getApiErrorMessage } from "@/lib/api-client";
+import { normalizeService } from "@/lib/format";
 import HeroSection from "@/components/home/HeroSection";
 import FeaturedServices from "@/components/home/FeaturedServices";
 import Categories from "@/components/home/Categories";
 import WhyChooseUs from "@/components/home/WhyChooseUs";
-import Link from "next/link";
-
-interface HomeState {
-  services: Service[];
-  error?: string;
-  loading: boolean;
-}
 
 export default function Home() {
-  const [state, setState] = useState<HomeState>({
-    services: [],
-    loading: true,
+  const { data, isPending, error, refetch } = useQuery({
+    queryKey: ["services", "featured"],
+    queryFn: async () => {
+      const result = await api.services.list({
+        limit: 6,
+        sortBy: "createdAt",
+        sortOrder: "desc",
+      });
+      return result.services.map(normalizeService);
+    },
   });
-  const [reloadKey, setReloadKey] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function load() {
-      try {
-        const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-        const response = await fetch(`${API_BASE_URL}/api/services?limit=6&sortBy=createdAt&sortOrder=desc`, {
-          credentials: 'include',
-        });
-        if (!response.ok) throw new Error("Network error");
-        const data = await response.json();
-        if (cancelled) return;
-        setState({
-          services: data.services || [],
-          error: undefined,
-          loading: false,
-        });
-      } catch (err) {
-        if (cancelled) return;
-        setState({
-          services: [],
-          error: err instanceof Error ? err.message : "Failed to load services",
-          loading: false,
-        });
-      }
-    }
-
-    load();
-    return () => {
-      cancelled = true;
-    };
-  }, [reloadKey]);
-
-  function retryServices() {
-    setState((current) => ({ ...current, loading: true, error: undefined }));
-    setReloadKey((key) => key + 1);
-  }
 
   return (
     <>
@@ -98,10 +61,21 @@ export default function Home() {
           </div>
 
           <FeaturedServices
-            services={state.services}
-            loading={state.loading}
-            error={state.error}
+            services={data ?? []}
+            loading={isPending}
+            error={error ? getApiErrorMessage(error, "Failed to load services") : undefined}
           />
+          {error && (
+            <div className="mt-6 text-center">
+              <button
+                type="button"
+                onClick={() => refetch()}
+                className="rounded-full border border-[#D81B7E]/30 px-5 py-2 text-sm font-semibold text-[#D81B7E] transition hover:bg-[#D81B7E]/5"
+              >
+                Try again
+              </button>
+            </div>
+          )}
 
           <div className="mt-12 text-center">
             <Link

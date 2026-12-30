@@ -14,9 +14,13 @@ import {
   SpinnerIcon,
   UserIcon,
 } from "@/components/auth/icons";
+import { toast } from "sonner";
 import { signUp, useSession } from "@/lib/auth-client";
-import { createAvatarDataUrl } from "@/lib/avatar";
+import { api, clearAuthToken, getApiErrorMessage } from "@/lib/api-client";
 import type { RegistrationRole } from "@/lib/roles";
+
+const AVATAR_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const MAX_AVATAR_BYTES = 4 * 1024 * 1024;
 
 type FieldErrors = Partial<
   Record<"name" | "email" | "password" | "confirmPassword" | "terms", string>
@@ -26,10 +30,11 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const RegisterPage = () => {
   const router = useRouter();
-  const { data: session, isPending } = useSession();
+  const { data: session, isPending, refetch } = useSession();
 
   const [role, setRole] = useState<RegistrationRole>("user");
   const [avatar, setAvatar] = useState("");
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarError, setAvatarError] = useState("");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -45,6 +50,13 @@ const RegisterPage = () => {
       router.replace("/");
     }
   }, [isPending, router, session]);
+
+  // Release the local preview object URL when it changes or the page unmounts.
+  useEffect(() => {
+    return () => {
+      if (avatar.startsWith("blob:")) URL.revokeObjectURL(avatar);
+    };
+  }, [avatar]);
 
   const clearError = (field: keyof FieldErrors) => {
     setErrors((current) => {
@@ -97,18 +109,21 @@ const RegisterPage = () => {
     return Object.keys(next).length === 0;
   };
 
-  const handleAvatarSelect = async (file: File) => {
+  const handleAvatarSelect = (file: File) => {
     setAvatarError("");
 
-    try {
-      setAvatar(await createAvatarDataUrl(file));
-    } catch (error) {
-      setAvatarError(
-        error instanceof Error
-          ? error.message
-          : "That image could not be processed.",
-      );
+    if (!AVATAR_TYPES.includes(file.type)) {
+      setAvatarError("Use a JPG, PNG or WebP image.");
+      return;
     }
+    if (file.size > MAX_AVATAR_BYTES) {
+      setAvatarError("Profile pictures must be 4 MB or smaller.");
+      return;
+    }
+
+    if (avatar.startsWith("blob:")) URL.revokeObjectURL(avatar);
+    setAvatarFile(file);
+    setAvatar(URL.createObjectURL(file));
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -122,11 +137,11 @@ const RegisterPage = () => {
     setIsSubmitting(true);
 
     try {
+      clearAuthToken();
       const { error } = await signUp.email({
         name: name.trim(),
         email: email.trim().toLowerCase(),
         password,
-        image: avatar || undefined,
         requestedRole: role,
         callbackURL: "/",
       });
@@ -136,6 +151,20 @@ const RegisterPage = () => {
           error.message || "We couldn't create your account. Please try again.",
         );
         return;
+      }
+
+      if (avatarFile) {
+        try {
+          await api.profile.updateImage(avatarFile);
+          await refetch();
+        } catch (uploadError) {
+          toast.error(
+            getApiErrorMessage(
+              uploadError,
+              "Account created, but your profile photo could not be uploaded. You can add it from Profile settings.",
+            ),
+          );
+        }
       }
 
       router.push("/");
@@ -201,7 +230,9 @@ const RegisterPage = () => {
           preview={avatar}
           onSelect={handleAvatarSelect}
           onClear={() => {
+            if (avatar.startsWith("blob:")) URL.revokeObjectURL(avatar);
             setAvatar("");
+            setAvatarFile(null);
             setAvatarError("");
           }}
           error={avatarError}

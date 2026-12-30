@@ -15,6 +15,9 @@ function ServiceCard({ service }: ServiceCardProps) {
   const description = service.description?.trim();
   const category = service.category?.trim();
   const cover = firstImage(service);
+  // `price` is a string in the UI shape but backends may return a number —
+  // never call string methods on it unguarded.
+  const priceText = String(service.price ?? "").trim();
 
   return (
     <Link
@@ -73,7 +76,7 @@ function ServiceCard({ service }: ServiceCardProps) {
 
         <div className="mt-auto flex items-center justify-between gap-3 pt-5">
           <span className="text-sm font-semibold text-[#D81B7E]">
-            {service.price?.trim() ? formatPrice(service.price) : "Price on request"}
+            {priceText ? formatPrice(service.price) : "Price on request"}
           </span>
           <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#FA4796] transition-all duration-300 group-hover:gap-2 group-hover:text-[#C2146B]">
             View details
@@ -220,8 +223,8 @@ export function ServicesGrid({
 
   return (
     <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-      {services.map((service) => (
-        <ServiceCard key={service.id} service={service} />
+      {services.map((service, index) => (
+        <ServiceCard key={service.id || `service-${index}`} service={service} />
       ))}
     </div>
   );

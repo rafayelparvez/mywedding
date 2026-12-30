@@ -2,26 +2,26 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { toast } from "sonner";
 import { useSession } from "@/lib/auth-client";
 import AccountShell, { LoadingState } from "@/components/AccountShell";
 import UserAvatar from "@/components/UserAvatar";
-import { createAvatarDataUrl } from "@/lib/avatar";
+import { validateImageFile } from "@/lib/imgbb";
+import { api, getApiErrorMessage } from "@/lib/api-client";
 
 /**
  * Shared profile editor for both customers and vendors.
  *
- * Inputs are uncontrolled and seeded from the session once it resolves, which
- * keeps the form in sync without setState-in-effect gymnastics. Only the name
- * and avatar are editable — email changes go through better-auth's verified
- * change-email flow, and `role` / `subscriptionPlan` are `input: false` on the
- * server so they can never be escalated from here.
+ * Only the name and avatar are editable - email changes go through
+ * better-auth's verified change-email flow, and `role` / `subscriptionPlan`
+ * are `input: false` on the server so they can never be escalated from here.
+ * Writes go through the Express backend profile endpoints, which store the
+ * updated user document in the same Better Auth collection.
  */
 export default function ProfileSettingsForm({
-  endpoint,
   title,
   description,
 }: {
-  endpoint: string;
   title: string;
   description: string;
 }) {
@@ -30,6 +30,7 @@ export default function ProfileSettingsForm({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -40,17 +41,35 @@ export default function ProfileSettingsForm({
     }
   }, [isPending, session, router]);
 
-  async function handleAvatarChange(event: React.ChangeEvent<HTMLInputElement>) {
+  useEffect(() => {
+    return () => {
+      if (avatarPreview) URL.revokeObjectURL(avatarPreview);
+    };
+  }, [avatarPreview]);
+
+  function resetAvatar() {
+    if (avatarPreview) URL.revokeObjectURL(avatarPreview);
+    setAvatarPreview(null);
+    setAvatarFile(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  function handleAvatarChange(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
 
     setError(null);
     try {
-      const dataUrl = await createAvatarDataUrl(file);
-      setAvatarPreview(dataUrl);
+      validateImageFile(file);
+
+      if (avatarPreview) URL.revokeObjectURL(avatarPreview);
+      setAvatarPreview(URL.createObjectURL(file));
+      setAvatarFile(file);
     } catch (err) {
-      setError((err as Error).message || "Could not read that image.");
+      const message = getApiErrorMessage(err, "Could not read that image.");
+      setError(message);
+      toast.error(message);
     }
   }
 
@@ -69,22 +88,28 @@ export default function ProfileSettingsForm({
 
     setLoading(true);
     try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name,
-          ...(avatarPreview ? { image: avatarPreview } : {}),
-        }),
-      });
+      await api.profile.update(name);
 
-      const result = await res.json();
-      if (!res.ok) throw new Error(result.error || "Failed to update profile");
+      if (avatarFile) {
+        await api.profile.updateImage(avatarFile);
+        toast.success("Profile image uploaded successfully");
+      }
 
       setSuccess("Profile updated successfully.");
+      toast.success("Profile updated successfully");
+
+      setAvatarFile(null);
+      if (avatarPreview) {
+        URL.revokeObjectURL(avatarPreview);
+        setAvatarPreview(null);
+      }
+      if (fileInputRef.current) fileInputRef.current.value = "";
+
       await refetch();
     } catch (err) {
-      setError((err as Error).message || "Failed to update profile");
+      const message = getApiErrorMessage(err, "Failed to update profile");
+      setError(message);
+      toast.error(message);
     } finally {
       setLoading(false);
     }
@@ -128,7 +153,8 @@ export default function ProfileSettingsForm({
             <div>
               <p className="text-sm font-semibold text-[#190C24]">Profile photo</p>
               <p className="mt-0.5 text-xs text-[#190C24]/55">
-                JPG, PNG or WebP up to 4&nbsp;MB. Stored as a resized JPEG.
+                JPG, PNG, WebP or GIF up to 10&nbsp;MB. Hosted on ImgBB by the
+                MyWedding server.
               </p>
               <div className="mt-3 flex gap-2">
                 <button
@@ -141,7 +167,7 @@ export default function ProfileSettingsForm({
                 {avatarPreview && (
                   <button
                     type="button"
-                    onClick={() => setAvatarPreview(null)}
+                    onClick={resetAvatar}
                     className="rounded-full px-4 py-2 text-xs font-medium text-[#190C24]/60 transition hover:text-[#D81B7E]"
                   >
                     Reset
@@ -151,7 +177,7 @@ export default function ProfileSettingsForm({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/jpeg,image/png,image/webp"
+                accept="image/jpeg,image/png,image/webp,image/gif"
                 onChange={handleAvatarChange}
                 className="hidden"
               />
@@ -168,6 +194,7 @@ export default function ProfileSettingsForm({
                 name="name"
                 defaultValue={session.user.name ?? ""}
                 required
+                maxLength={120}
                 className="w-full rounded-xl border border-black/10 bg-white px-4 py-3 text-sm text-[#190C24] placeholder-[#190C24]/40 transition focus:border-[#D81B7E] focus:outline-none focus:ring-2 focus:ring-[#D81B7E]/30"
                 placeholder="Your name"
               />

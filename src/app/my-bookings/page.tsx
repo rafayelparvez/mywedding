@@ -3,31 +3,28 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { useSession } from "@/lib/auth-client";
+import { api, getApiErrorMessage } from "@/lib/api-client";
 import AccountShell, { EmptyState, LoadingState } from "@/components/AccountShell";
-import { formatDate, statusLabel, statusStyles } from "@/lib/format";
-
-interface Booking {
-  id: string;
-  serviceTitle: string;
-  serviceImage?: string;
-  vendorName?: string;
-  eventDate?: string;
-  eventLocation?: string;
-  message?: string;
-  status: "pending" | "accepted" | "rejected";
-  createdAt: string;
-}
+import ConfirmDialog from "@/components/ConfirmDialog";
+import {
+  formatDate,
+  normalizeBooking,
+  normalizeService,
+  statusLabel,
+  statusStyles,
+  type BookingView,
+} from "@/lib/format";
+import type { Service } from "@/lib/services";
 
 export default function MyBookingsPage() {
   const { data: session, isPending } = useSession();
   const router = useRouter();
-
-  const [bookings, setBookings] = useState<Booking[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const [cancelTarget, setCancelTarget] = useState<BookingView | null>(null);
 
   useEffect(() => {
     if (!isPending && !session) {
@@ -35,54 +32,52 @@ export default function MyBookingsPage() {
     }
   }, [isPending, session, router]);
 
-  useEffect(() => {
-    if (isPending || !session) return;
-
-    let cancelled = false;
-
-    async function fetchBookings() {
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await fetch("/api/dashboard/bookings", { cache: "no-store" });
-        const result = await res.json();
-        if (!res.ok) throw new Error(result.error || "Failed to fetch bookings");
-        if (!cancelled) setBookings((result.bookings ?? []) as Booking[]);
-      } catch (err) {
-        if (!cancelled) setError((err as Error).message || "Failed to fetch bookings");
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-
-    fetchBookings();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isPending, session]);
-
-  async function handleCancel(bookingId: string) {
-    if (cancellingId) return;
-    if (!window.confirm("Cancel this booking request?")) return;
-
-    setCancellingId(bookingId);
-    setError(null);
-
-    try {
-      const res = await fetch(
-        `/api/dashboard/bookings?bookingId=${encodeURIComponent(bookingId)}`,
-        { method: "DELETE" }
+  const bookingsQuery = useQuery({
+    queryKey: ["bookings", "customer", session?.user.id],
+    enabled: Boolean(session),
+    queryFn: async (): Promise<BookingView[]> => {
+      const { bookings } = await api.bookings.list();
+      const serviceIds = Array.from(
+        new Set(bookings.map((booking) => String(booking.serviceId ?? "")).filter(Boolean))
       );
-      const result = await res.json();
-      if (!res.ok) throw new Error(result.error || "Failed to cancel booking");
-      setBookings((prev) => prev.filter((b) => b.id !== bookingId));
-    } catch (err) {
-      setError((err as Error).message || "Failed to cancel booking");
-    } finally {
-      setCancellingId(null);
-    }
-  }
+      const entries = await Promise.all(
+        serviceIds.map(async (serviceId) => {
+          try {
+            const raw = await api.services.get(serviceId);
+            return [serviceId, normalizeService(raw)] as const;
+          } catch {
+            return [serviceId, null] as const;
+          }
+        })
+      );
+      const serviceMap = new Map<string, Service>(
+        entries.filter((entry): entry is readonly [string, Service] => entry[1] !== null)
+      );
+      return bookings
+        .map((booking) =>
+          normalizeBooking(booking, serviceMap.get(String(booking.serviceId ?? "")) ?? null)
+        )
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    },
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: (bookingId: string) => api.bookings.cancel(bookingId),
+    onSuccess: async () => {
+      toast.success("Booking request cancelled.");
+      setCancelTarget(null);
+      await queryClient.invalidateQueries({ queryKey: ["bookings"] });
+      await queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err, "Failed to cancel booking"));
+    },
+  });
+
+  const bookings = useMemo(() => bookingsQuery.data ?? [], [bookingsQuery.data]);
+  const error = bookingsQuery.error
+    ? getApiErrorMessage(bookingsQuery.error, "Failed to fetch bookings")
+    : null;
 
   return (
     <AccountShell
@@ -95,7 +90,7 @@ export default function MyBookingsPage() {
         </div>
       )}
 
-      {loading ? (
+      {bookingsQuery.isPending && session ? (
         <LoadingState label="Loading your bookings…" />
       ) : bookings.length === 0 ? (
         <EmptyState
@@ -121,7 +116,7 @@ export default function MyBookingsPage() {
                 {booking.serviceImage ? (
                   <Image
                     src={booking.serviceImage}
-                    alt={booking.serviceTitle}
+                    alt={booking.serviceTitle || "Service"}
                     fill
                     sizes="(max-width: 768px) 100vw, 50vw"
                     unoptimized
@@ -129,7 +124,7 @@ export default function MyBookingsPage() {
                   />
                 ) : (
                   <div className="flex h-full items-center justify-center text-sm text-white/50">
-                    {booking.serviceTitle}
+                    {booking.serviceTitle || "Service"}
                   </div>
                 )}
                 <span
@@ -158,7 +153,7 @@ export default function MyBookingsPage() {
                       Event date
                     </dt>
                     <dd className="mt-0.5 text-[#190C24]">
-                      {booking.eventDate || "Not specified"}
+                      {booking.eventDate ? formatDate(booking.eventDate) : "Not specified"}
                     </dd>
                   </div>
                   <div>
@@ -180,11 +175,11 @@ export default function MyBookingsPage() {
                 {booking.status === "pending" && (
                   <button
                     type="button"
-                    onClick={() => handleCancel(booking.id)}
-                    disabled={cancellingId === booking.id}
+                    onClick={() => setCancelTarget(booking)}
+                    disabled={cancelMutation.isPending}
                     className="w-full rounded-xl border border-[#D81B7E]/30 px-4 py-2 text-sm font-medium text-[#D81B7E] transition hover:bg-[#D81B7E]/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D81B7E] disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    {cancellingId === booking.id ? "Cancelling…" : "Cancel request"}
+                    Cancel request
                   </button>
                 )}
               </div>
@@ -192,6 +187,20 @@ export default function MyBookingsPage() {
           ))}
         </div>
       )}
+
+      <ConfirmDialog
+        open={cancelTarget !== null}
+        title="Cancel this booking request?"
+        description="The vendor will no longer see this pending request. You can send a new request later."
+        confirmLabel="Cancel request"
+        cancelLabel="Keep request"
+        variant="danger"
+        loading={cancelMutation.isPending}
+        onCancel={() => setCancelTarget(null)}
+        onConfirm={() => {
+          if (cancelTarget) cancelMutation.mutate(cancelTarget.id);
+        }}
+      />
     </AccountShell>
   );
 }

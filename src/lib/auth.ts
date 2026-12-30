@@ -16,10 +16,12 @@ export const auth = betterAuth({
     minPasswordLength: 6,
     maxPasswordLength: 128,
   },
-  // Session cookie strategy: "jwt" makes session cookies contain signed JWTs
-  // that can be verified in Express/Next.js API routes using BETTER_AUTH_SECRET.
+  // Keep cookie caching disabled: Better Auth's cookie cache can embed the
+  // full user record (including a profile image URL/data URL) into cookies,
+  // which can exceed Node's header limit and cause HTTP 431 responses.
   session: {
     cookieCache: {
+      enabled: false,
       strategy: "jwt",
     },
   },
@@ -49,12 +51,34 @@ export const auth = betterAuth({
         input: true,
         returned: false,
       },
+      // Subscription state is written only by trusted server code (Stripe
+      // webhook / admin) and must never be accepted from client input.
+      // Mirrors mywedding-server/src/auth/index.js and utils/services.js.
       subscriptionPlan: {
         type: "string",
         required: false,
         defaultValue: "free",
-        input: true,
+        input: false,
         returned: false,
+      },
+      subscriptionExpiresAt: {
+        type: "date",
+        required: false,
+        input: false,
+        returned: false,
+      },
+      businessName: {
+        type: "string",
+        required: false,
+        input: false,
+      },
+      // Mirrors the Express server's Better Auth config (mywedding-server/src/auth/index.js).
+      // Both apps write to the same `user` collection; the field name MUST match.
+      isBlocked: {
+        type: "boolean",
+        required: false,
+        defaultValue: false,
+        input: false, // never accepted from client bodies; set only via admin block/unblock
       },
     },
   },
@@ -74,10 +98,22 @@ export const auth = betterAuth({
       },
     },
   },
-  // JWT plugin for Express API authentication
-  // When strategy is "jwt", session cookies contain signed JWTs
-  // verified with BETTER_AUTH_SECRET. Provides signJWT/verifyJWT endpoints.
-  plugins: [jwt()],
+  // JWT plugin for Express API authentication. GET /api/auth/token mints a
+  // short-lived signed JWT from the current session for the Bearer header.
+  // The plugin's default payload is the whole user document; define minimal
+  // claims so large fields (e.g. avatar data URLs) never bloat the header.
+  // The backend verifies the token and loads the user by `sub`.
+  plugins: [
+    jwt({
+      jwt: {
+        definePayload: ({ user }) => ({
+          email: user.email,
+          name: user.name,
+          role: user.role,
+        }),
+      },
+    }),
+  ],
   database: mongodbAdapter(db, {
     client,
   }),

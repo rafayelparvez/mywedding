@@ -99,15 +99,18 @@ function accountLinks(role: UserRole | undefined): MenuLink[] {
       { href: "/dashboard", label: "Dashboard", icon: "dashboard" },
       { href: "/dashboard/users", label: "Manage Users", icon: "users" },
       { href: "/dashboard/services", label: "Manage Services", icon: "services" },
+      { href: "/dashboard/bookings", label: "Manage Bookings", icon: "calendar" },
       { href: "/dashboard/transactions", label: "Transactions", icon: "transactions" },
     ];
   }
 
   if (role === "vendor") {
     return [
-      { href: "/vendor/dashboard", label: "Dashboard", icon: "dashboard" },
+      { href: "/dashboard", label: "Dashboard", icon: "dashboard" },
       { href: "/vendor/my-services", label: "My Services", icon: "services" },
       { href: "/vendor/booking-requests", label: "Booking Requests", icon: "calendar" },
+      { href: "/vendor/add-service", label: "Add Service", icon: "services" },
+      { href: "/vendor/subscription", label: "Subscription", icon: "transactions" },
       { href: "/vendor/profile/settings", label: "Profile Settings", icon: "user" },
     ];
   }
@@ -115,6 +118,7 @@ function accountLinks(role: UserRole | undefined): MenuLink[] {
   return [
     { href: "/dashboard", label: "Dashboard", icon: "dashboard" },
     { href: "/my-bookings", label: "My Bookings", icon: "calendar" },
+    { href: "/services", label: "Browse Services", icon: "heart" },
     { href: "/profile/settings", label: "Profile Settings", icon: "user" },
   ];
 }

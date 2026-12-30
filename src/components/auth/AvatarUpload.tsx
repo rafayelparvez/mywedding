@@ -37,6 +37,7 @@ const AvatarUpload = ({
               alt="Profile picture preview"
               fill
               sizes="80px"
+              unoptimized
               className="object-cover"
             />
           ) : (
