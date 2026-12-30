@@ -1,109 +1,202 @@
-# MyWedding
+# MyWedding 💍
 
-Wedding planning marketplace frontend built with Next.js 16 (App Router), React 19, Tailwind CSS v4, Better Auth, TanStack Query, React Hook Form + Zod, and Sonner.
+A wedding planning marketplace where couples discover and book wedding services, vendors manage their listings and subscriptions, and admins moderate the platform.
 
-All business data — services, bookings, subscriptions, Stripe payments, dashboards, admin actions, and image uploads — comes from the separate Express + MongoDB backend in `../mywedding-server`. This app owns Better Auth (`/api/auth/[...all]`) and a thin same-origin transport proxy (`/api/backend/[...path]`) that forwards browser requests to the backend with Better Auth-issued JWT bearer tokens. There are no local business API routes or Mongo repositories in this repo.
+This repository is the **web frontend**. All business data is served by the companion API, [mywedding-server](https://github.com/rafayelparvez/mywedding-server).
 
-## Requirements
+## Table of contents
 
-- Node.js 20+ (Next.js 16)
-- A MongoDB deployment reachable by Better Auth (database name `mywedding` is fixed)
-- The Express backend running (default `http://localhost:8000`)
-- Matching `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL` in both this app and the backend `.env` (the backend verifies JWTs issued here)
-- `CLIENT_URL=http://localhost:3000` in the backend `.env` so CORS allows this origin
+- [Features](#features)
+- [Tech stack](#tech-stack)
+- [Architecture](#architecture)
+- [Getting started](#getting-started)
+- [Environment variables](#environment-variables)
+- [Scripts](#scripts)
+- [Pages](#pages)
+- [Project structure](#project-structure)
+- [Domain rules](#domain-rules)
+- [Deployment](#deployment)
+- [Known limitations](#known-limitations)
+- [Troubleshooting](#troubleshooting)
 
-## Setup
+## Features
 
-```bash
-npm install
-cp .env.example .env    # fill in the values
-npm run dev             # http://localhost:3000
+**Customers**
+- Browse and search services, and view service details
+- Send booking requests with an event date, location and message
+- Track bookings and cancel pending ones
+- Manage name and profile photo
+
+**Vendors**
+- Create, edit, publish, unpublish and delete service listings with photos
+- Accept or reject booking requests
+- Subscribe to a paid plan through Stripe Checkout and view billing history
+
+**Admins**
+- Approve, reject, activate, deactivate and delete services
+- Search users, block or unblock them, and change roles
+- Monitor transactions and recent bookings
+
+**General**
+- Email and password sign-in, with optional Google sign-in
+- One role-aware dashboard shared by all roles
+- Service categories: Venue, Photography, Catering, Florist, Attire, Officiant
+
+## Tech stack
+
+| Area | Technology |
+|---|---|
+| Framework | Next.js 16 (App Router, Turbopack), React 19, TypeScript |
+| Styling | Tailwind CSS v4, Framer Motion, Lucide icons |
+| Authentication | Better Auth (MongoDB adapter, JWT plugin) |
+| Server state | TanStack Query |
+| Forms and validation | React Hook Form, Zod |
+| Notifications | Sonner |
+| Database (auth only) | MongoDB |
+
+## Architecture
+
+```
+Browser ──► Next.js (this repo)
+             ├── /api/auth/*      Better Auth ──────────► MongoDB "mywedding"
+             └── /api/backend/*   transport proxy ──► Express API ──► MongoDB / Stripe / ImgBB
 ```
 
-Start MongoDB and the backend (`../mywedding-server`) before using any data-backed page.
+1. The user signs in through Better Auth, which stores users and sessions in MongoDB.
+2. `src/lib/api-client.ts` gets a short-lived JWT from `GET /api/auth/token`.
+3. Requests go to the same-origin `/api/backend/*` route with `Authorization: Bearer <token>`.
+4. The proxy forwards them to the Express API, which verifies the token and applies authorization.
 
-### Environment variables
+The proxy holds no business logic. It returns a JSON `502` if the API is unreachable.
 
-| Variable | Required | Purpose |
-| --- | --- | --- |
-| `BETTER_AUTH_SECRET` | Yes | Signs Better Auth sessions and the JWTs verified by the backend. Must match the backend. |
-| `BETTER_AUTH_URL` | Yes | Public origin of this app; also the JWT issuer the backend expects. |
-| `BETTER_AUTH_DB_URI` | Yes | MongoDB URI for Better Auth collections (`user`, `session`, `account`) in the `mywedding` database. |
-| `NEXT_PUBLIC_API_URL` | Yes | Base URL of the Express backend used server-side by the `/api/backend` proxy (e.g. `http://localhost:8000`). Browser requests stay same-origin, so CORS/host/port mismatches do not break API calls. |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | No | Both required to enable Google sign-in. Redirect URI: `http://localhost:3000/api/auth/callback/google`. |
-| `SEED_EMAIL` / `SEED_PASSWORD` / `SEED_NAME` | No | Overrides for `npm run seed:admin`. |
+The JWT carries only `email`, `name`, `role` and the standard claims, and session cookie caching is off. Both keep headers small and avoid HTTP 431 errors.
 
-ImgBB and Stripe credentials live **only** in the backend `.env`. No secret is exposed through a `NEXT_PUBLIC_*` variable.
+## Getting started
+
+### Prerequisites
+
+- Node.js 20.19 or later, and npm
+- MongoDB, local or Atlas
+- [mywedding-server](https://github.com/rafayelparvez/mywedding-server) set up alongside this project
+
+### Installation
+
+```bash
+git clone https://github.com/rafayelparvez/mywedding.git
+cd mywedding
+npm install
+cp .env.example .env     # then fill in the values
+npm run dev              # http://localhost:3000
+```
+
+Start MongoDB and the API server (port `8000` by default) before using data-backed pages. The build downloads the Manrope font from Google Fonts, so it needs internet access.
+
+### Create an admin account
+
+Admins cannot register through the UI. With the dev server running on port 3000, set your own credentials in `.env`:
+
+```env
+SEED_EMAIL=admin@example.com
+SEED_PASSWORD=use-a-long-unique-password
+```
+
+```bash
+npm run seed:admin
+```
+
+> ⚠️ Always set `SEED_PASSWORD`. The script has a built-in fallback password that is visible in this repository.
+>
+> If the email already belongs to an account, the script promotes that account to admin and leaves its password unchanged.
+
+## Environment variables
+
+| Variable | Required | Description |
+|---|---|---|
+| `BETTER_AUTH_SECRET` | Yes | Secret for Better Auth. Must be identical in the API server. Generate with `openssl rand -base64 32`. |
+| `BETTER_AUTH_URL` | Yes | Public URL of this app, also the JWT issuer. Must match the API server. |
+| `BETTER_AUTH_DB_URI` | Yes | MongoDB connection string. The database name is always `mywedding`. |
+| `NEXT_PUBLIC_API_URL` | Yes | URL of the Express API (default `http://localhost:8000`). |
+| `GOOGLE_CLIENT_ID` | No | Set both Google values to enable Google sign-in. |
+| `GOOGLE_CLIENT_SECRET` | No | Redirect URI: `<BETTER_AUTH_URL>/api/auth/callback/google` |
+| `SEED_EMAIL`, `SEED_PASSWORD`, `SEED_NAME` | No | Used by `npm run seed:admin`. |
+
+Stripe and ImgBB keys belong **only** in the API server. Never put secrets in `NEXT_PUBLIC_*` variables.
 
 ## Scripts
 
 | Command | Description |
-| --- | --- |
-| `npm run dev` | Start the Turbopack dev server on port 3000. |
-| `npm run build` | Production build into `.next/`. |
-| `npm run start` | Serve the production build. |
-| `npm run lint` | ESLint (flat config; `next lint` no longer exists). |
-| `npx tsc --noEmit` | Typecheck. There is no test runner yet. |
-| `npm run seed:admin` | Creates `staff@mywedding.app` (or `SEED_EMAIL`) through `/api/auth/sign-up/email`, then promotes it to `admin` in the `user` collection. Requires `npm run dev` on port 3000 and `BETTER_AUTH_DB_URI`. |
+|---|---|
+| `npm run dev` | Start the development server |
+| `npm run build` | Create a production build |
+| `npm run start` | Serve the production build |
+| `npm run lint` | Run ESLint |
+| `npx tsc --noEmit` | Type-check |
+| `npm run seed:admin` | Create or promote an admin account |
 
-Before finishing changes, run:
+Before committing:
 
 ```bash
 npx tsc --noEmit && npm run lint && npm run build
 ```
 
-## Architecture
+There is no automated test suite yet.
 
-### Auth and API client
+## Pages
 
-- `src/lib/auth.ts` configures Better Auth with the MongoDB adapter (`@better-auth/mongo-adapter`) and the `jwt()` plugin. The JWT payload is intentionally minimal (`email`, `name`, `role` plus standard `sub`/issuer/expiry claims) so large profile images never inflate the `Authorization` header and trigger HTTP 431. Session cookie caching is disabled so full user records are not stored in cookies; JWTs from `/api/auth/token` are **not** used as session cookies.
-- `GET /api/auth/token` (provided by the `jwt()` plugin, session-authenticated) mints a short-lived JWT for the Express backend.
-- `src/app/api/backend/[...path]/route.ts` is a transport-only proxy. It forwards method, query string, body (including multipart uploads), `Authorization`, and `Content-Type` to `NEXT_PUBLIC_API_URL` server-side and returns the backend response. No business logic or data storage lives there; it eliminates browser CORS/origin issues and returns a clear `502` when the backend is unreachable.
-- `src/lib/api-client.ts` is the single API client. It calls the same-origin `/api/backend/*` proxy, fetches and caches the token from `/api/auth/token`, refreshes it when needed, sends `Authorization: Bearer <token>`, unwraps `{ error: { status, message } }` into `ApiError`, is FormData-safe, signs the user out and redirects to `/login?blocked=1` if the backend reports a blocked account, and exposes typed endpoint groups (`api.services`, `api.bookings`, `api.vendor`, `api.admin`, `api.profile`, `api.plans`, `api.subscription`, `api.payments`, `api.dashboards`).
-- `src/lib/api.ts` is only a re-export shim for `src/lib/api-client.ts`.
-- `role`, `isBlocked`, `subscriptionPlan`, `subscriptionExpiresAt`, and `businessName` are `input: false` in Better Auth, so clients cannot escalate privileges or self-activate Premium. Registration can only request `user` or `vendor` via `requestedRole`. Authorization is enforced by the backend on every request; page redirects are UX only.
+| Access | Routes |
+|---|---|
+| Public | `/`, `/services`, `/services/[id]`, `/vendors`, `/about`, `/careers`, `/contact`, `/faq`, `/help`, `/checklist`, `/press`, `/privacy`, `/terms` |
+| Auth | `/login`, `/register` |
+| Customer | `/dashboard`, `/my-bookings`, `/profile/settings` |
+| Vendor | `/dashboard`, `/vendor/my-services`, `/vendor/add-service`, `/vendor/booking-requests`, `/vendor/subscription`, `/vendor/profile/settings` |
+| Admin | `/dashboard`, `/dashboard/users`, `/dashboard/services`, `/dashboard/bookings`, `/dashboard/transactions` |
 
-### Pages
+`/vendor/dashboard` redirects to `/dashboard`.
 
-- **Unified dashboard:** every role (customer, vendor, admin) lands on the single `/dashboard` route and shares the same `DashboardShell` workspace/sidebar with role-aware navigation and content. The old `/vendor/dashboard` route redirects to `/dashboard`.
-- **Public:** `/`, `/services`, `/services/[id]` (booking request form with React Hook Form + Zod), `/vendors`, `/about`, `/careers`, `/contact`, `/faq`, `/help`, `/checklist`, `/press`, `/privacy`, `/terms`, `/login`, `/register`.
-- **Customer:** `/dashboard`, `/my-bookings` (cancel pending bookings — status becomes `cancelled`, document retained), `/profile/settings`.
-- **Vendor:** `/dashboard`, `/vendor/my-services`, `/vendor/add-service` (also `?edit=<id>`), `/vendor/booking-requests`, `/vendor/subscription`, `/vendor/profile/settings`.
-- **Admin:** `/dashboard`, `/dashboard/users`, `/dashboard/services`, `/dashboard/bookings`, `/dashboard/transactions`.
+## Project structure
 
-### Domain rules
+```
+src/
+├── app/            routes (App Router)
+│   └── api/        Better Auth handler and backend proxy
+├── components/     shared UI
+│   ├── auth/       login and registration pieces
+│   └── home/       landing page sections
+├── lib/            auth, API client, formatting, roles, helpers
+└── scripts/        seed-admin.mjs
+public/images/      logos and backgrounds
+```
 
-- A service is publicly visible only when approved **and** active (`status: "active"`). New vendor services start unapproved/pending until an admin approves them and publishes them.
-- Free-plan vendors may have at most **3 active services**; paid plans (Premium and above) are unlimited. This is enforced server-side; the UI displays "Up to 3 active services".
-- Booking statuses are `pending | accepted | rejected | cancelled`. Vendors accept/reject pending requests; customers can cancel their own pending bookings.
-- Subscription upgrades start Stripe Checkout through the backend (`POST /api/payments/checkout`), and cancellation uses `POST /api/subscription/cancel`. Both return `503` when Stripe is not configured in the backend. The page handles `?checkout=success|cancelled` redirects.
+## Domain rules
 
-### Images
+- **Visibility:** a service is public only when it is approved **and** `active`.
+- **Service lifecycle:** vendor creates (`pending`) → admin approves → vendor publishes (`active`).
+- **Free plan:** up to 3 active services. Paid plans are unlimited.
+- **Bookings:** `pending`, `accepted`, `rejected` or `cancelled`. Customers can cancel only pending bookings.
+- **Roles:** `user`, `vendor`, `admin`. Registration offers only `user` and `vendor`.
+- **Security:** page redirects are for user experience only. The API enforces authorization on every request.
 
-- Service photos and profile avatars are uploaded to the backend (`POST /api/upload/image`, `PATCH /api/profile/image`, or service create/update payloads), which stores them on ImgBB. The browser never holds the ImgBB key.
-- Service images are stored as an `images` array of URLs; `normalizeImages` and `firstImage` still accept legacy comma-joined data URLs (split on `,\s+`), so never call `split(",")` on the legacy `image` string.
+## Deployment
 
-### Stack and styling
+1. Deploy the API server first.
+2. Set all required environment variables on your hosting platform.
+3. Set `BETTER_AUTH_URL` to the production URL of this app, and use the same value in the API.
+4. Set the API's `CLIENT_URL` to this app's URL.
+5. If using Google sign-in, add the production redirect URI in Google Cloud.
+6. Run `npm run build`, then `npm run start` (or let your platform do it).
 
-- TanStack Query (`useQuery`/`useMutation`) manages server state; `src/components/Providers.tsx` mounts the Query client and Sonner `<Toaster />`.
-- Sonner (`sonner`) handles notifications. `react-hot-toast` was removed.
-- Brand palette is hard-coded (`#D81B7E`/`#FA4796` magenta, `#190C24`/`#120A18` dark, `#FDFBFC` surfaces) with Manrope loaded in the root layout. No component library/theme tokens.
-- Shells: one `DashboardShell` workspace for all signed-in roles with role-aware navigation (`navForRole`); `AccountShell` is a compatibility wrapper that delegates to it and exports `EmptyState`/`LoadingState`. Public marketing/legal pages use `PageLayout`/`PageHero`; destructive actions use `ConfirmDialog`.
+## Known limitations
 
-## Backend contract and known gaps
+- **Admin bookings are read-only.** The API has no admin booking routes, so `/dashboard/bookings` shows only recent bookings.
+- **Vendor booking details are limited.** Booking records do not include customer details, so the UI may show a generic name or ID.
+- **Admin user list** loads the first 100 users and filters them in the browser.
 
-This frontend was migrated to the existing backend routes. The following gaps are on the backend side (this repo does not modify the backend):
+## Troubleshooting
 
-1. **Admin booking management:** the backend has no `GET /api/admin/bookings` list route and no admin booking mutation routes. `/dashboard/bookings` is therefore read-only and shows the most recent bookings embedded in `GET /api/dashboard/admin` (`recent.bookings`). To support full admin oversight, the backend needs:
-   - `GET /api/admin/bookings?status=&limit=&offset=&sortBy=&sortOrder=` returning `{ bookings, total }`
-   - `PATCH /api/admin/bookings/:id/accept|reject` (and optionally cancel/delete), admin-only.
-2. **Vendor booking customer identity:** raw booking rows do not include customer name/email/image or service titles. The UI enriches service titles from the vendor's services and falls back to "Customer"/ID for the customer. Optionally enrich `GET /api/bookings/vendor` (and dashboard recent bookings) with `customer: { id, name, email, image }` and `service: { id, title, image }`.
-3. **Admin users pagination:** the admin users page requests the first 100 users (`limit: 100`) and filters client-side. The backend already supports `search`, `role`, `limit`, and `offset` if server-side pagination is needed later.
-4. **Legacy DB data:** any old records still living in previous local Mongo collections must be migrated server-side; the frontend no longer reads or writes them.
-
-## Verification
-
-- TypeScript: `npx tsc --noEmit`
-- Lint: `npm run lint`
-- Production build: `npm run build`
-- No automated test suite is configured.
+| Problem | What to check |
+|---|---|
+| `502` from `/api/backend/*` | The API server is not running, or `NEXT_PUBLIC_API_URL` is wrong |
+| `401` from the API | `BETTER_AUTH_SECRET` or `BETTER_AUTH_URL` differ between the two apps |
+| Checkout returns `503` | Stripe is not configured in the API |
+| Image upload returns `503` | `IMGBB_API_KEY` is missing in the API |
+| `seed:admin` fails | The dev server must be running on port 3000 and `BETTER_AUTH_DB_URI` must be in `.env` |
